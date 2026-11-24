@@ -22,6 +22,8 @@ count. Dashed segments pass through a repeater whose position is unknown.
 
 ![Net #1 report: map of check-in routes](docs/net-0001/06-report-map.png)
 
+![Net #1 report: check-ins, comments and repeaters used](docs/net-0001/07-report-tables.png)
+
 <table>
 <tr>
 <td width="50%"><img src="docs/net-0001/02-panel-three-checkins.png" alt="Control panel with check-ins open"></td>
@@ -34,8 +36,6 @@ the channel log and a live check-in map.</td>
 routes. This is kept in memory only and never stored or published.</td>
 </tr>
 </table>
-
-![Net #1 report: check-ins, comments and repeaters used](docs/net-0001/07-report-tables.png)
 
 More frames are in [`docs/net-0001/`](docs/net-0001/).
 
