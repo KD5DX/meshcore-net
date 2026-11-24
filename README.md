@@ -13,6 +13,32 @@ Helps run a weekly net on a MeshCore channel and reports on how healthy the mesh
 Members need only their normal MeshCore app. Each packet records the repeaters it passed
 through, so the bot's single node can read every check-in's path.
 
+## Screenshots
+
+From net #1, the first on-air net on the MCARC channel (2026-11-23, 3 check-ins, up to 6 hops).
+
+**Net report:** each check-in's route through the repeaters to the bot (★), coloured by hop
+count. Dashed segments pass through a repeater whose position is unknown.
+
+![Net #1 report: map of check-in routes](docs/net-0001/06-report-map.png)
+
+<table>
+<tr>
+<td width="50%"><img src="docs/net-0001/02-panel-three-checkins.png" alt="Control panel with check-ins open"></td>
+<td width="50%"><img src="docs/net-0001/05-panel-between-nets-multipath.png" alt="Control panel between nets"></td>
+</tr>
+<tr>
+<td><b>Control panel during the net:</b> phase and timer, net control buttons, STAND DOWN,
+the channel log and a live check-in map.</td>
+<td><b>Between nets:</b> what was heard on the channel in the last hour, with each message's
+routes. This is kept in memory only and never stored or published.</td>
+</tr>
+</table>
+
+![Net #1 report: check-ins, comments and repeaters used](docs/net-0001/07-report-tables.png)
+
+More frames are in [`docs/net-0001/`](docs/net-0001/).
+
 ## Try it on your laptop (no radio needed)
 
 ```bash
