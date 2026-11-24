@@ -23,14 +23,16 @@ from aiohttp import web
 
 from .config import Config
 from .livepage import render_live_html
-from .models import GUI_KEY, DirectMsg
-from .report import _bot_info, build_net_report
+from .models import GUI_KEY, ChannelMsg, DirectMsg, Reception
+from .parse import find_callsign, find_grid
+from .report import World, _bot_info, _paths_for, _routes, build_net_report
 
 log = logging.getLogger("netbot.web")
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # Version of the public live.json / live POST payload. Bump on any breaking change: the club
 # website stores these, and must be able to tell old shapes from new.
 LIVE_SCHEMA = 1
+ACTIVITY_SECONDS = 3600  # how far back the panel's "heard on the channel" layer looks
 
 
 class Live:
@@ -38,6 +40,10 @@ class Live:
         self.cfg, self.store, self.ctl, self.radio = cfg, store, ctl, radio
         self.log: deque = deque(maxlen=150)
         self.replies: deque = deque(maxlen=10)
+        # Between nets: what was heard on the net channel, and the routes it took. Memory only,
+        # never stored or published; it exists so net control can watch the mesh between nets.
+        self.heard_msgs: deque = deque(maxlen=60)
+        self.heard_routes: dict[int, list[Reception]] = {}
         self.version = 0
 
     def changed(self) -> None:
@@ -46,6 +52,50 @@ class Live:
     def record(self, direction: str, who: str, text: str, hops=None, snr=None) -> None:
         self.log.append({"at": time.time(), "dir": direction, "who": who, "text": text, "hops": hops, "snr": snr})
         self.changed()
+
+    def heard(self, msg: ChannelMsg) -> None:
+        self.heard_msgs.append(msg)
+        self.changed()
+
+    def heard_route(self, r: Reception) -> None:
+        self.heard_routes.setdefault(r.msg_hash, []).append(r)
+        while len(self.heard_routes) > 400:  # oldest first (dicts keep insertion order)
+            self.heard_routes.pop(next(iter(self.heard_routes)))
+        if any(m.msg_hash == r.msg_hash for m in self.heard_msgs):
+            self.changed()  # a late copy of a message already shown: another path for the map
+
+    def activity(self) -> dict | None:
+        """Recent net-channel messages shaped like report check-ins, so the panel can map them."""
+        cutoff = time.time() - ACTIVITY_SECONDS
+        msgs = [m for m in self.heard_msgs if m.received_at >= cutoff]
+        if not msgs:
+            return None
+        bot = _bot_info(self.store, self.cfg)
+        world = World(self.store.nodes(), bot, self.cfg)
+        rows, repeaters = [], {}
+        for m in msgs:
+            grid = find_grid(m.body)
+            lat, lon, src = world.locate_station({"node_name": m.sender, "grid": grid})
+            pt = (lat, lon) if lat is not None else None
+            recs = [{"observer": r.observer, "path": r.path, "snr": r.snr, "rssi": r.rssi}
+                    for r in self.heard_routes.get(m.msg_hash, [])]
+            paths = _paths_for(world, pt, recs)
+            for p in paths:
+                for v in p["via"]:
+                    if v["lat"] is not None:
+                        repeaters.setdefault(v["name"], {"name": v["name"], "lat": v["lat"], "lon": v["lon"],
+                                                         "checkins": 0, "quiet": False})["checkins"] += 1
+            snrs = [p["snr"] for p in paths if p["snr"] is not None] + ([m.snr] if m.snr is not None else [])
+            rows.append({
+                "station": find_callsign(m.sender, m.body) or m.sender or "?", "node_name": m.sender,
+                "text": m.body, "at": m.received_at, "time": time.strftime("%H:%M", time.localtime(m.received_at)),
+                "hops": min(p["hops"] for p in paths) if paths else m.hops, "snr": max(snrs) if snrs else None,
+                "late": False, "traffic": False, "source": "mesh", "grid": grid, "lat": lat, "lon": lon,
+                "loc_source": src, "paths": paths, "path_count": len(paths),
+                "via": [], "routes": _routes(paths),
+            })
+        return {"checkins": rows, "repeaters": list(repeaters.values()), "missing_regulars": [], "bot": bot,
+                "minutes": ACTIVITY_SECONDS // 60}
 
     def reply(self, text: str) -> None:
         self.replies.append({"at": time.time(), "text": text})
@@ -84,6 +134,9 @@ class Live:
             "channel": {"idx": self.cfg.radio.channel_idx, "name": getattr(self.radio, "channel_name", "")},
             "pending_acks": list(ctl.pending_acks), "replies": list(self.replies), "log": list(self.log),
             "sim": self.cfg.radio.transport == "sim", "max_msg_len": n.max_msg_len,
+            "radio": {"connected": bool(getattr(self.radio, "connected", True)),
+                      "status": getattr(self.radio, "status", "")},
+            "activity": self.activity() if ctl.net_id is None else None,
         })
         state["bot"] = {**state["bot"], "name": self.radio.info.name}
         return state

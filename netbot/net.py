@@ -46,7 +46,7 @@ class _SafeDict(dict):
 
 
 class NetController:
-    def __init__(self, cfg: Config, store: Store, bot_name: str = ""):
+    def __init__(self, cfg: Config, store: Store, bot_name: str = ""):  # bot_name may be set after connecting
         self.cfg = cfg
         self.store = store
         self.bot_name = bot_name

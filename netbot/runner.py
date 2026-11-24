@@ -9,14 +9,16 @@ import webbrowser
 
 from .config import Config
 from .console import console_commands
-from .models import CONSOLE_KEY, GUI_KEY, LOCAL_KEYS, ChannelMsg, DirectMsg, NetClosed, Node, Reception, Reply, Say, \
-    Silence
+from .models import CONSOLE_KEY, GUI_KEY, LOCAL_KEYS, ChannelMsg, DirectMsg, NetClosed, Node, RadioStatus, Reception, \
+    Reply, Say, Silence
 from .net import NetController
 from .publish import publish_net
 from .store import Store
 
 log = logging.getLogger("netbot")
 _IDLE = object()
+RETRY_SECONDS = 20  # how often to try the node again while something else holds it
+MAX_QUEUE_AGE = 120  # a message that waited longer than this for the radio is dropped, not sent late
 
 
 class Transmitter:
@@ -40,7 +42,7 @@ class Transmitter:
             self._task.cancel()
 
     def put(self, action) -> None:
-        self.queue.put_nowait((self.generation, action))
+        self.queue.put_nowait((self.generation, action, time.monotonic()))
 
     def clear(self) -> None:
         self.generation += 1
@@ -57,8 +59,15 @@ class Transmitter:
     async def _run(self) -> None:
         loop = asyncio.get_running_loop()
         while True:
-            gen, action = await self.queue.get()
+            gen, action, queued = await self.queue.get()
             try:
+                while not getattr(self.radio, "connected", True) and gen == self.generation:
+                    if time.monotonic() - queued > MAX_QUEUE_AGE:
+                        break
+                    await asyncio.sleep(1)  # hold it until the node is back
+                if not getattr(self.radio, "connected", True):
+                    log.warning("dropped (radio offline for %ds): %s", MAX_QUEUE_AGE, getattr(action, "text", action))
+                    continue
                 wait = self._last + self.gap - loop.time()
                 if wait > 0:
                     await asyncio.sleep(wait)
@@ -77,20 +86,44 @@ class Transmitter:
                 self.queue.task_done()
 
 
+async def connect_radio(radio, *, wait: bool, live=None) -> None:
+    """Connect, or (with wait) keep trying until the node is free. Raises RadioError without wait."""
+    from .radio import RadioError
+
+    attempt = 0
+    while True:
+        attempt += 1
+        radio.status = "connecting…"
+        if live:
+            live.changed()
+        try:
+            await radio.connect()
+        except RadioError as e:
+            if not wait:
+                raise
+            radio.status = f"waiting for the node: {e}"
+            if attempt == 1 or attempt % 15 == 0:
+                log.warning("%s Trying again every %ds (Ctrl-C to quit).", e, RETRY_SECONDS)
+            if live:
+                live.changed()
+            await asyncio.sleep(RETRY_SECONDS)
+            continue
+        radio.status = "connected"
+        if attempt > 1:
+            log.info("Connected to the node after %d attempts.", attempt)
+        if live:
+            live.changed()
+        return
+
+
 async def run_bot(cfg: Config, radio, *, arm: bool = False, open_now: bool = False, stop_after_close: bool = False,
-                  post: bool = True, console: bool = False, gui: bool = False) -> list[int]:
+                  post: bool = True, console: bool = False, gui: bool = False, wait: bool = False) -> list[int]:
     """Run until the radio stops (or, with stop_after_close, until one net is closed and published)."""
     store = Store(cfg.storage.db_path)
     stale = store.mark_interrupted(time.time())
     if stale:
         log.warning("%d net(s) left open by a previous run were marked interrupted", stale)
-
-    await radio.connect()
-    info = radio.info
-    store.set_meta("bot", {"name": info.name, "public_key": info.public_key, "lat": info.lat, "lon": info.lon})
-    for node in radio.known_nodes():
-        store.upsert_node(node)
-    ctl = NetController(cfg, store, bot_name=info.name)
+    ctl = NetController(cfg, store)
 
     live = None
     if gui or cfg.publish.live:
@@ -101,16 +134,16 @@ async def run_bot(cfg: Config, radio, *, arm: bool = False, open_now: bool = Fal
     def sent(action) -> None:
         if live:
             if isinstance(action, Say):
-                live.record("out", info.name, action.text)
+                live.record("out", radio.info.name, action.text)
             else:
                 live.record("dm-out", action.key_prefix, action.text)
 
     tx = Transmitter(radio, cfg.radio.channel_idx, cfg.net.tx_gap_seconds, on_sent=sent)
-    tx.start()
     publishing: list[asyncio.Task] = []
     background: list[asyncio.Task] = []
     closed: list[int] = []
     server = None
+    reconnecting: asyncio.Task | None = None
 
     def apply(actions) -> None:
         for a in actions:
@@ -134,11 +167,20 @@ async def run_bot(cfg: Config, radio, *, arm: bool = False, open_now: bool = Fal
         if gui:
             from .web import GuiServer
 
+            # Up before the radio, so a panel can say "waiting for the node" instead of nothing.
             server = GuiServer(cfg, live, radio.events, radio)
             url = await server.start()
             print(f"\nControl panel: {url}\n(the link includes this run's access code)\n", flush=True)
             if cfg.gui.open_browser:
                 webbrowser.open(url)
+
+        await connect_radio(radio, wait=wait, live=live)
+        info = radio.info
+        ctl.bot_name = info.name
+        store.set_meta("bot", {"name": info.name, "public_key": info.public_key, "lat": info.lat, "lon": info.lon})
+        for node in radio.known_nodes():
+            store.upsert_node(node)
+        tx.start()
         if cfg.publish.live:
             from .web import LiveFeed
 
@@ -154,6 +196,7 @@ async def run_bot(cfg: Config, radio, *, arm: bool = False, open_now: bool = Fal
         log.info("Ready: '%s' listening on channel %d (%s mode). %s", info.name, cfg.radio.channel_idx,
                  cfg.net.mode, ctl.status_text(now))
 
+        was_connected = True
         while True:
             try:
                 ev = await asyncio.wait_for(radio.events.get(), timeout=1.0)
@@ -166,6 +209,8 @@ async def run_bot(cfg: Config, radio, *, arm: bool = False, open_now: bool = Fal
             if isinstance(ev, ChannelMsg):
                 if live and ev.channel_idx == cfg.radio.channel_idx and ev.sender != info.name:
                     live.record("in", ev.sender or "?", ev.body, ev.hops, ev.snr)
+                    if ctl.net_id is None:
+                        live.heard(ev)  # between nets: shown on the panel map, never stored
                 actions = ctl.on_channel(ev, now)
             elif isinstance(ev, DirectMsg):
                 if live and ev.key_prefix not in LOCAL_KEYS:
@@ -176,8 +221,20 @@ async def run_bot(cfg: Config, radio, *, arm: bool = False, open_now: bool = Fal
                     store.add_reception(ctl.net_id, ev)
                     if live:
                         live.changed()
+                elif live:
+                    live.heard_route(ev)
             elif isinstance(ev, Node):
                 store.upsert_node(ev)
+            elif isinstance(ev, RadioStatus) and ev.gave_up and not (reconnecting and not reconnecting.done()):
+                log.warning("The library stopped retrying; netbot will keep trying every %ds.", RETRY_SECONDS)
+                reconnecting = asyncio.create_task(connect_radio(radio, wait=True, live=live))
+            connected = getattr(radio, "connected", True)
+            if connected != was_connected:
+                was_connected = connected
+                if not connected and not radio.status.startswith("waiting"):
+                    radio.status = "disconnected, reconnecting…"
+                if live:
+                    live.changed()
             apply(actions + ctl.tick(now))
             if stop_after_close and closed and all(t.done() for t in publishing):
                 break
@@ -187,7 +244,7 @@ async def run_bot(cfg: Config, radio, *, arm: bool = False, open_now: bool = Fal
         if publishing:
             await asyncio.gather(*publishing, return_exceptions=True)
     finally:
-        for t in background:
+        for t in background + ([reconnecting] if reconnecting else []):
             t.cancel()
         if server:
             await server.stop()

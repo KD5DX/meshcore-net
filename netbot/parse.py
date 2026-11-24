@@ -22,7 +22,7 @@ def find_callsign(*texts: str) -> str | None:
     for t in texts:
         if not t:
             continue
-        m = CALLSIGN_RE.search(t.upper())
+        m = CALLSIGN_RE.search(t.upper().replace("_", " "))  # node names like K0ABC_COMP1
         if m:
             return m.group(0)
     return None

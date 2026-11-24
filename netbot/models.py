@@ -63,6 +63,15 @@ class Reception:
 
 
 @dataclass
+class RadioStatus:
+    """The link to the bot's own node changed (e.g. a phone took the node over)."""
+
+    connected: bool
+    detail: str = ""
+    gave_up: bool = False  # the library stopped retrying; the runner takes over
+
+
+@dataclass
 class Node:
     public_key: str
     name: str
@@ -102,7 +111,7 @@ class NetClosed:
 
 
 Action = Say | Reply | Silence | NetClosed
-Event = ChannelMsg | DirectMsg | Reception | Node
+Event = ChannelMsg | DirectMsg | Reception | Node | RadioStatus
 
 
 @dataclass

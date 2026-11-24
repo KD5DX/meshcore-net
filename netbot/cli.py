@@ -34,7 +34,7 @@ def cmd_run(args) -> int:
         radio = MeshCoreRadio(cfg.radio)
     console = cfg.radio.transport != "sim" and sys.stdin.isatty()  # the simulator has its own prompt
     asyncio.run(run_bot(cfg, radio, arm=args.arm, open_now=args.open_now, post=not args.no_post, console=console,
-                        gui=args.gui or cfg.gui.enabled))
+                        gui=args.gui or cfg.gui.enabled, wait=not args.no_wait))
     return 0
 
 
@@ -147,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--open-now", action="store_true", help="open a net immediately")
     r.add_argument("--no-post", action="store_true", help="write reports but do not post to Discord/email")
     r.add_argument("--gui", action="store_true", help="serve the control panel in your browser")
+    r.add_argument("--no-wait", action="store_true",
+                   help="exit if the node can't be reached (default: keep trying, e.g. while a phone holds it)")
     r.set_defaults(fn=cmd_run)
 
     with_config(sub.add_parser("info", help="show the radio's identity, channels and contacts")).set_defaults(fn=cmd_info)

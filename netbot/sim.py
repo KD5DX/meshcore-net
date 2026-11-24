@@ -135,6 +135,8 @@ class SimRadio:
         self.info = SelfInfo(name="NetBot", public_key=self.world.bot.public_key, lat=self.world.bot.lat,
                              lon=self.world.bot.lon)
         self.channel_name = "#club-net"
+        self.connected = True
+        self.status = "simulated"
         self._task: asyncio.Task | None = None
 
     async def connect(self) -> None:

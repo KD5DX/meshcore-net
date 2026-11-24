@@ -78,7 +78,8 @@ def _bot_info(store: Store, cfg: Config) -> dict:
     bot = dict(store.get_meta("bot", {}) or {})
     lat = cfg.map.bot_lat if cfg.map.bot_lat is not None else bot.get("lat")
     lon = cfg.map.bot_lon if cfg.map.bot_lon is not None else bot.get("lon")
-    d = cfg.map.repeater_decimals
+    # The bot usually runs on someone's own node at home, so it gets member-level rounding.
+    d = cfg.map.station_decimals
     return {"name": bot.get("name", ""), "lat": _rnd(lat, d), "lon": _rnd(lon, d)}
 
 

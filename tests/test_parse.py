@@ -13,6 +13,8 @@ def test_find_callsign_prefers_node_name_then_body():
     assert find_callsign("Pat's node", "kd0tuv alex here") == "KD0TUV"
     assert find_callsign("Pat", "checking in from EM79ux") is None
     assert find_callsign("W0XYZ/M") == "W0XYZ"
+    assert find_callsign("K0ABC_COMP1", "Pat EM29ab") == "K0ABC"
+    assert find_callsign("W0XYZ-Sam-L1") == "W0XYZ"
 
 
 def test_grid():

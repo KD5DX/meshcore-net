@@ -53,6 +53,10 @@ cp config.example.toml config.toml
 **Bluetooth:** set `transport = "ble"` and `ble_address` to part of the node's name. A
 companion node talks to one client at a time and only advertises when nothing is connected,
 so disconnect the MeshCore app first. macOS will ask whether your terminal may use Bluetooth.
+If the node can't be reached (most often because a phone has it), netbot says why and keeps trying
+every 20 s. It does the same if the node drops mid-net, and the panel shows a red banner meanwhile.
+Messages queued during an outage are sent when it reconnects, unless they are over 2 minutes old.
+`--no-wait` exits instead.
 Messages the bot downloads from the node won't appear in the app later.
 
 ### Control panel
@@ -66,6 +70,9 @@ Close / Arm buttons, a **STAND DOWN** button, "say on channel", relayed check-in
 channel log, the check-in table and a map that fills in as stations check in. It works at
 phone width. Each run prints a link containing a fresh access code. Commands also need a header
 the page adds, and with the default `host = "127.0.0.1"` only this machine can reach it.
+
+Between nets, the panel's map and table show what was heard on the net channel in the last
+hour, along with each message's route. This is kept in memory only: it is never stored or published.
 
 ### Live view on the club website
 

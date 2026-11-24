@@ -19,7 +19,7 @@ T0 = 1_790_000_000.0
 
 def make_store(cfg):
     s = Store(":memory:")
-    s.set_meta("bot", {"name": "NetBot", "lat": 39.1, "lon": -94.58})
+    s.set_meta("bot", {"name": "NetBot", "lat": 39.104321, "lon": -94.581234})
     s.upsert_node(Node("21" + "00" * 31, "Water Tower", NODE_REPEATER, 39.181234, -94.53, T0))
     s.upsert_node(Node("a5" + "00" * 31, "Hilltop", NODE_REPEATER, 39.12, -94.30, T0))
     s.upsert_node(Node("c0" + "11" * 31, "K1ABC Pat", NODE_COMPANION, 39.256789, -94.512345, T0))
@@ -63,6 +63,7 @@ def test_report_paths_history_and_privacy():
     assert rep["new_stations"] == ["KC0VWX"]
     assert [q["name"] for q in rep["quiet_repeaters"]] == ["Hilltop"]
     assert rep["stats"]["multi_path"] == 1
+    assert (rep["bot"]["lat"], rep["bot"]["lon"]) == (39.1, -94.58)  # home node: member-level rounding
 
     text = render_text(rep, "https://example.org/net/net-0004.html")
     assert "Missing regulars  W0XYZ" in text and "Hilltop" in text

@@ -14,7 +14,7 @@ import sys
 import time
 
 from .config import RadioConfig
-from .models import ChannelMsg, DirectMsg, Node, Reception, SelfInfo
+from .models import ChannelMsg, DirectMsg, Node, RadioStatus, Reception, SelfInfo
 from .parse import msg_hash, split_path, split_sender
 
 log = logging.getLogger("netbot.radio")
@@ -83,6 +83,24 @@ class MeshCoreRadio:
         self.mc = None
         self.info = SelfInfo()
         self.channel_name = ""
+        self.status = "not connected"
+
+    @property
+    def connected(self) -> bool:
+        return bool(self.mc is not None and self.mc.is_connected)
+
+    def hint(self) -> str:
+        """The usual reasons a connection fails, in words a net control operator can act on."""
+        c = self.cfg
+        if c.transport == "ble":
+            who = f"MeshCore-{c.ble_address}" if c.ble_address and ":" not in c.ble_address else "The node"
+            return (f"{who} isn't advertising. A node stops advertising while a phone or another app is "
+                    "connected to it: disconnect it there (or turn off that phone's Bluetooth). Also check "
+                    "that it is switched on and in range.")
+        if c.transport == "serial":
+            return ("Check the USB cable, that the node runs USB companion firmware, and that no other "
+                    "program (the MeshCore app, another netbot) has the port open.")
+        return f"Check the node is on and reachable at {c.host}:{c.tcp_port}, and that no other client is connected."
 
     async def _open(self, reconnect: bool) -> None:
         try:
@@ -90,23 +108,33 @@ class MeshCoreRadio:
         except ImportError as e:  # pragma: no cover
             raise RadioError("The 'meshcore' package is not installed (pip install meshcore)") from e
         c = self.cfg
-        retry = {"auto_reconnect": reconnect, "max_reconnect_attempts": 10}
-        if c.transport == "serial":
-            port = resolve_serial_port(c.port)
-            log.info("Connecting to %s", port)
-            self.mc = await MeshCore.create_serial(port, c.baud, **retry)
-        elif c.transport == "ble":
-            self.mc = await MeshCore.create_ble(c.ble_address or None, pin=c.ble_pin or None, **retry)
-        elif c.transport == "tcp":
-            self.mc = await MeshCore.create_tcp(c.host, c.tcp_port, **retry)
-        else:
+        if c.transport not in ("serial", "ble", "tcp"):
             raise RadioError(f"transport {c.transport!r} needs a real radio (serial, ble or tcp)")
+        retry = {"auto_reconnect": reconnect, "max_reconnect_attempts": 10}
+        try:
+            if c.transport == "serial":
+                port = resolve_serial_port(c.port)
+                log.info("Connecting to %s", port)
+                self.mc = await MeshCore.create_serial(port, c.baud, **retry)
+            elif c.transport == "ble":
+                self.mc = await MeshCore.create_ble(c.ble_address or None, pin=c.ble_pin or None, **retry)
+            else:
+                self.mc = await MeshCore.create_tcp(c.host, c.tcp_port, **retry)
+        except RadioError:
+            raise
+        except Exception as e:  # noqa: BLE001  (the library raises plain ConnectionError, OSError, bleak errors)
+            self.mc = None
+            raise RadioError(f"Could not connect ({e}). {self.hint()}") from e
         if self.mc is None:
-            raise RadioError("No response from the MeshCore node. Is it running companion firmware?")
+            raise RadioError(f"No response from the node. {self.hint()}")
 
     async def connect(self) -> None:
+        """Connect (or reconnect from scratch). Raises RadioError with an actionable message."""
         from meshcore import EventType
 
+        if self.mc is not None:
+            await self.close()
+            self.mc = None
         await self._open(reconnect=True)
         c = self.cfg
         si = self.mc.self_info or {}
@@ -128,6 +156,8 @@ class MeshCoreRadio:
         self.mc.subscribe(EventType.CHANNEL_MSG_RECV, self._on_channel)
         self.mc.subscribe(EventType.CONTACT_MSG_RECV, self._on_dm)
         self.mc.subscribe(EventType.RX_LOG_DATA, self._on_rx_log)
+        self.mc.subscribe(EventType.DISCONNECTED, self._on_disconnected)
+        self.mc.subscribe(EventType.CONNECTED, self._on_connected)
         await self.mc.ensure_contacts()
         await self.mc.start_auto_message_fetching()
 
@@ -193,6 +223,19 @@ class MeshCoreRadio:
             key_prefix=p.get("pubkey_prefix", ""), text=(p.get("text") or "").strip(), received_at=time.time(),
             hops=None if hops in (None, 255) else hops, snr=p.get("SNR"),
         ))
+
+    async def _on_disconnected(self, event) -> None:
+        p = event.payload or {}
+        if p.get("reason") == "manual_disconnect":
+            return
+        gave_up = bool(p.get("reconnect_failed"))
+        self.status = "disconnected" + (" (retrying)" if gave_up else "")
+        log.warning("Lost the node (%s). %s", p.get("reason", "unknown"), self.hint())
+        self.events.put_nowait(RadioStatus(False, self.status, gave_up=gave_up))
+
+    async def _on_connected(self, event) -> None:
+        self.status = "connected"
+        self.events.put_nowait(RadioStatus(True, "connected"))
 
     async def _on_rx_log(self, event) -> None:
         p = event.payload

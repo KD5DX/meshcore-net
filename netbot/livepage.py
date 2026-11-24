@@ -48,6 +48,10 @@ input{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--lin
 .fitbtn{background:#fff;color:#222;border:0;border-radius:4px;padding:4px 8px;font:12px system-ui;box-shadow:0 1px 4px rgba(0,0,0,.3);cursor:pointer}
 .public .control-only{display:none!important}
 .hint{font-size:.85rem;color:var(--muted);margin:6px 0 0}
+.radio-down{background:#c62828;color:#fff;border-radius:12px;padding:10px 14px;margin-bottom:14px;line-height:1.4}
+.radio-down b{display:block;font-size:1rem}
+.rdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--h0)}
+.rdot.down{background:#c62828}
 code{font-size:.85em;background:var(--bg);padding:1px 4px;border-radius:4px}
 """
 
@@ -59,6 +63,7 @@ BODY = """
   <span class="badge" id="mode"></span>
   <span class="badge"><span class="live" id="live"></span><span id="livetxt">connecting…</span></span>
 </div>
+<div class="radio-down control-only" id="radiodown" hidden></div>
 <div class="layout">
   <aside class="control-only">
     <div class="panel">
@@ -148,15 +153,31 @@ function renderClock() {
 }
 setInterval(renderClock, 1000);
 
+function rowsHtml(list, live) {
+  return list.map(c => {
+    const flags = [['TFC', c.traffic], ['late', c.late], ['relay', c.source === 'relay']].filter(f => f[1])
+      .map(f => `<span class="flag">${f[0]}</span>`).join('');
+    const via = c.routes.length ? c.routes.map(r => esc(r.replaceAll(' > ', ' → '))).join('<br>')
+      : (c.hops === 0 ? 'direct' : (c.hops != null ? `${c.hops} hops, route not captured` : '–'));
+    return `<tr><td>${esc(c.time)}</td><td>${esc(c.station)}${flags}</td><td class="num">${dot(c.hops)}${c.hops ?? '–'}</td>
+      <td class="num">${c.snr == null ? '–' : c.snr.toFixed(1)}</td><td class="num">${c.path_count || '–'}</td>
+      <td class="wrap">${via}</td><td class="wrap">${esc(c.text || '')}</td></tr>`;
+  }).join('') || `<tr><td colspan="7" class="sub">${live ? 'Waiting for check-ins…' : 'No check-ins.'}</td></tr>`;
+}
+
 function render() {
   const live = S.phase !== 'idle';
   $('title').textContent = S.net_name;
   document.title = `${S.net_name} · ${live ? PHASE[S.phase] : 'live'}`;
   $('mode').textContent = `${S.mode} mode`;
   if (MODE === 'control') {
-    $('node').textContent = S.bot.name || 'radio';
+    const up = S.radio.connected;
+    $('node').innerHTML = `<span class="rdot${up ? '' : ' down'}"></span>${esc(S.bot.name || 'radio')}`;
+    $('radiodown').hidden = up;
+    if (!up) $('radiodown').innerHTML = `<b>Radio not connected. Nothing can be sent until it is.</b>${esc(S.radio.status)}`;
     $('chan').textContent = `ch ${S.channel.idx} · ${S.channel.name}`;
-    $('b-open').disabled = live;
+    $('b-open').disabled = live || !up;
+    $('b-say').disabled = !up;
     $('b-traffic').disabled = S.phase !== 'checkin';
     $('b-close').disabled = !live;
     $('b-arm').disabled = live || !S.schedule;
@@ -179,6 +200,22 @@ function render() {
     || '<span class="sub">No nets yet.</span>';
   $('nets').innerHTML = nets; $('pnets').innerHTML = nets;
 
+  const A = MODE === 'control' && !live && S.activity ? S.activity : null;
+  if (A) {
+    $('cihead').textContent = `Heard on ${S.channel.name || 'the net channel'} · no net open (last ${A.minutes} min)`;
+    const hv = A.checkins.map(c => c.hops).filter(h => h != null);
+    $('tiles').innerHTML = [tile(A.checkins.length, 'messages heard'),
+      tile(A.checkins.filter(c => c.lat != null).length, 'on the map'),
+      tile(hv.length ? (hv.reduce((a, b) => a + b, 0) / hv.length).toFixed(1) : '–', 'average hops'),
+      tile(hv.length ? Math.max(...hv) : '–', 'most hops'),
+      tile(A.checkins.filter(c => c.path_count >= 2).length, 'heard via 2+ paths'),
+      tile(A.repeaters.length, 'repeaters used')].join('');
+    $('cirows').innerHTML = rowsHtml(A.checkins, false);
+    drawNet(A, groups);
+    const key = `act:${A.checkins.length}:${A.checkins.reduce((n, c) => n + c.path_count, 0)}`;
+    if (!userMoved && key !== fitKey) { fitKey = key; fit(); }
+    renderClock(); return;
+  }
   const R = S.report;
   if (!R) { $('tiles').innerHTML = ''; $('cirows').innerHTML = ''; $('cihead').textContent = 'Check-ins';
             drawNet({checkins: [], missing_regulars: [], repeaters: [], bot: S.bot}, groups);
@@ -188,14 +225,7 @@ function render() {
   $('tiles').innerHTML = [tile(st.checkins, 'check-ins'), tile(st.avg_hops ?? '–', 'average hops'),
     tile(st.max_hops ?? '–', 'most hops'), tile(st.receptions ? `${st.multi_path}/${st.checkins}` : '–', 'heard via 2+ paths'),
     tile(st.traffic, 'with traffic'), tile(R.missing_regulars.length, 'regulars missing')].join('');
-  $('cirows').innerHTML = R.checkins.map(c => {
-    const flags = [['TFC', c.traffic], ['late', c.late], ['relay', c.source === 'relay']].filter(f => f[1])
-      .map(f => `<span class="flag">${f[0]}</span>`).join('');
-    const via = c.routes.length ? c.routes.map(r => esc(r.replaceAll(' > ', ' → '))).join('<br>') : (c.hops === 0 ? 'direct' : '–');
-    return `<tr><td>${esc(c.time)}</td><td>${esc(c.station)}${flags}</td><td class="num">${dot(c.hops)}${c.hops ?? '–'}</td>
-      <td class="num">${c.snr == null ? '–' : c.snr.toFixed(1)}</td><td class="num">${c.path_count || '–'}</td>
-      <td class="wrap">${via}</td><td class="wrap">${esc(c.text || '')}</td></tr>`;
-  }).join('') || `<tr><td colspan="7" class="sub">${live ? 'Waiting for check-ins…' : 'No check-ins.'}</td></tr>`;
+  $('cirows').innerHTML = rowsHtml(R.checkins, live);
   drawNet(R, groups);
   const key = `${R.net.id}:${R.checkins.length}`;
   if (!userMoved && key !== fitKey) { fitKey = key; fit(live ? 'Waiting for located check-ins' : undefined); }
@@ -209,7 +239,7 @@ function accept(data) { S = data; skew = MODE === 'public' ? 0 : Date.now() / 10
 if (MODE === 'control') {
   const es = new EventSource('/api/events?t=' + encodeURIComponent(T));
   es.onmessage = e => accept(JSON.parse(e.data));
-  es.onopen = () => setLive(true, 'connected');
+  es.onopen = () => setLive(true, 'panel live');
   es.onerror = () => setLive(false, 'reconnecting…');
   async function post(path, body) {
     const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Netbot-Token': T},

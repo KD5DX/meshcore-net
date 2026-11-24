@@ -97,3 +97,25 @@ def test_discord_webhook_host_is_allow_listed():
         config_from_dict({"discord": {"webhook_url": "https://discord.com.evil.example/api/webhooks/1/abc"}})
     with pytest.raises(ConfigError):
         config_from_dict({"publish": {"live_url": "http://mcarc.org/api/mesh-net"}})
+
+
+def test_between_nets_activity_is_mapped_but_never_stored_or_published(tmp_path):
+    from netbot.models import NODE_COMPANION, NODE_REPEATER, ChannelMsg, Node, Reception
+
+    cfg, store, ctl, live = make(tmp_path)
+    store.set_meta("bot", {"name": "K0NET (Net Bot)", "lat": 39.10, "lon": -94.58, "public_key": "a1" * 32})
+    store.upsert_node(Node("40a1" + "00" * 30, "Hilltop", NODE_REPEATER, 39.13, -94.40, 1))
+    store.upsert_node(Node("c0ff" + "00" * 30, "W0XYZ-Sam-L1", NODE_COMPANION, 38.95, -94.50, 1))
+    live.heard_route(Reception(1234, "W0XYZ-Sam-L1", 10.0, ["40a1"], "local", 13.0, -70))
+    live.heard(ChannelMsg(3, "W0XYZ-Sam-L1", "Ack", time_now := __import__("time").time(), hops=1, snr=13.0,
+                          msg_hash=1234))
+
+    act = live.build(public=False)["activity"]
+    row = act["checkins"][0]
+    assert row["station"] == "W0XYZ" and row["routes"] == ["Hilltop"] and row["lat"] == 38.95
+    assert act["repeaters"][0]["name"] == "Hilltop"
+    assert "activity" not in live.build(public=True)
+    assert store.nets() == [] and store.checkins(1) == []  # nothing written
+
+    ctl.open_net(time_now, "test")  # during a net the real check-in log takes over
+    assert live.build(public=False)["activity"] is None
