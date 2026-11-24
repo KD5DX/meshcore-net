@@ -13,6 +13,9 @@ Helps run a weekly net on a MeshCore channel and reports on how healthy the mesh
 Members need only their normal MeshCore app. Each packet records the repeaters it passed
 through, so the bot's single node can read every check-in's path.
 
+**Project status and next steps:** [docs/plan.md](docs/plan.md). **Related projects**
+(including agessaman/meshcore-bot and other weekly mesh nets): [docs/related-work.md](docs/related-work.md).
+
 ## Screenshots
 
 From net #1, the first on-air net on the MCARC channel (2026-11-23, 3 check-ins, up to 6 hops).
