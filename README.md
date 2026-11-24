@@ -1,4 +1,4 @@
-# netbot: MeshCore weekly net assistant
+# netbot: MeshCore weekly net assistant PROTOTYPE
 
 Helps run a weekly net on a MeshCore channel and reports on how healthy the mesh is:
 
