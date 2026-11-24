@@ -21,7 +21,6 @@ From net #1, the first on-air net on the MCARC channel (2026-11-23, 3 check-ins,
 count. Dashed segments pass through a repeater whose position is unknown.
 
 ![Net #1 report: map of check-in routes](docs/net-0001/06-report-map.png)
-
 ![Net #1 report: check-ins, comments and repeaters used](docs/net-0001/07-report-tables.png)
 
 <table>
