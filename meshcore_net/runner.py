@@ -1,0 +1,349 @@
+"""The station: the engine, the store, the radio and the website, running together.
+
+Everything the engine is told goes through one queue and one consumer, in the order it
+happened, stamped with the time it arrived. For each input the consumer asks the engine
+what to do, **commits** the engine's new state and its events to the store, and only then
+acts (transmits, replies, goes silent, logs). Committing first means a crash can lose an
+action but never repeat one: a restart never sends an opening twice.
+
+Around it run:
+
+- the **radio** (``radio.Radio``), which feeds what the node hears into the queue;
+- a **ticker**, once a second;
+- the **config poll**, every 5 minutes (the website's ETag makes an unchanged config cost
+  a 304);
+- the **heartbeat**, every 30 seconds, outside the outbox, which also writes
+  ``status.json`` for ``meshcorenet status``;
+- **delivery** of the outbox (``site.Delivery``), woken whenever events are stored;
+- the **transmitter**, which keeps at least 2 seconds between the node's transmissions,
+  holds them while the node is reconnecting (2 minutes at most: a late net message is
+  worse than none), and drops everything queued on ``Silence``.
+
+Startup order matters to the engine's orphan logic: the cached config, then the engine
+with its saved state, then a tick, then a fresh config from the website. With no cached
+config (the very first run) the station waits for the website before anything else.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict
+from typing import Any
+
+from . import __version__
+from .engine import ConfigUpdate, Emit, Engine, Health, Input, Log, Reply, Send, Silence, Tick
+from .localconfig import LocalConfig
+from .netconfig import ConfigError, NetConfig
+from .radio import Radio, RadioStatus
+from .schedule import next_occurrence
+from .signing import StationKey
+from .site import Answer, Delivery, Site
+from .store import Event, Store
+
+log = logging.getLogger("meshcorenet")
+
+TICK_S = 1.0
+CONFIG_POLL_S = 300
+HEARTBEAT_S = 30
+SEND_GAP_S = 2.0
+HOLD_WHILE_DOWN_S = 120
+IDLE_DELIVERY_S = 30
+FIRST_CONFIG_RETRY_S = 30
+
+
+class NodeName:
+    """The node's own name, as it prefixes every message it sends (an internal input)."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+
+def system_clock_synced() -> bool:
+    """True when the operating system says its clock is synchronised. Only Linux can say
+    (``timedatectl``); elsewhere, and when it cannot be asked, the clock is trusted."""
+    if not sys.platform.startswith("linux") or not shutil.which("timedatectl"):
+        return True
+    try:
+        out = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return out != "no"
+
+
+class Transmitter:
+    def __init__(self, radio, gap_s: float = SEND_GAP_S, hold_s: float = HOLD_WHILE_DOWN_S,
+                 clock: Callable[[], float] = time.monotonic):
+        self.radio = radio
+        self.gap_s = gap_s
+        self.hold_s = hold_s
+        self.clock = clock
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.generation = 0
+        self.sent = 0
+        self._last = -1e9
+
+    def put(self, action: Send | Reply) -> None:
+        self.queue.put_nowait((self.generation, action, self.clock()))
+
+    def silence(self) -> None:
+        self.generation += 1
+        while not self.queue.empty():
+            self.queue.get_nowait()
+
+    async def run(self) -> None:
+        while True:
+            gen, action, queued = await self.queue.get()
+            while not self.radio.status.connected and gen == self.generation:
+                if self.clock() - queued > self.hold_s:
+                    break
+                await asyncio.sleep(0.5)
+            if gen != self.generation:
+                continue
+            if not self.radio.status.connected:
+                log.warning("not sent (the node was away for %d s): %s", self.hold_s, action.text)
+                continue
+            wait = self._last + self.gap_s - self.clock()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            if gen != self.generation:
+                continue
+            if isinstance(action, Send):
+                ok = await self.radio.send_channel(action.text, action.sender_ts)
+            else:
+                ok = await self.radio.send_dm(action.key, action.text)
+            self._last = self.clock()
+            if ok:
+                self.sent += 1
+                log.info("sent %s: %s", "on the channel" if isinstance(action, Send) else f"to {action.key}",
+                         action.text)
+
+
+class Station:
+    def __init__(self, cfg: LocalConfig, *, store: Store | None = None, site: Site | None = None,
+                 radio: Radio | None = None, clock: Callable[[], float] = time.time,
+                 clock_synced: Callable[[], bool] = system_clock_synced,
+                 tick_s: float = TICK_S, config_poll_s: float = CONFIG_POLL_S, heartbeat_s: float = HEARTBEAT_S,
+                 send_gap_s: float = SEND_GAP_S):
+        self.cfg = cfg
+        self.clock = clock
+        self.clock_synced = clock_synced
+        self.tick_s, self.config_poll_s, self.heartbeat_s = tick_s, config_poll_s, heartbeat_s
+        self.store = store or Store(cfg.db_file)
+        if site is None:
+            key = None if cfg.token and not cfg.key_file.exists() else StationKey.load(cfg.key_file)
+            site = Site(cfg.site, cfg.station, key=key, token=cfg.token, clock=clock)
+        self.site = site
+        self.delivery = Delivery(self.store, self.site, clock)
+        self.radio = radio or Radio(cfg.radio, self.put, clock_synced=clock_synced, on_change=self._radio_changed)
+        self.radio.on_change = self._radio_changed
+        self.tx = Transmitter(self.radio, gap_s=send_gap_s)
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.engine: Engine | None = None
+        self.started = clock()
+        self.last_heartbeat: Answer | None = None
+        self._wake = asyncio.Event()
+        self._health = Health()
+
+    # ---- the queue --------------------------------------------------------------------------
+
+    def now_ms(self) -> int:
+        return int(self.clock() * 1000)
+
+    def put(self, inp: Input | NodeName) -> None:
+        self.queue.put_nowait((self.now_ms(), inp))
+
+    def _radio_changed(self, status: RadioStatus) -> None:
+        if status.node_name and (self.engine is None or status.node_name != self.engine.node_name):
+            self.put(NodeName(status.node_name))
+        self._health_changed()
+        self.write_status()
+
+    def _health_changed(self) -> None:
+        h = Health(radio="ok" if self.radio.status.connected else "down",
+                   internet="ok" if self.delivery.online and (self.last_heartbeat is None
+                                                              or self.last_heartbeat.status in (204, 401))
+                   else "down")
+        if h != self._health:
+            self._health = h
+            self.put(h)
+
+    def handle(self, inp: Input | NodeName, at: int) -> None:
+        """One input: ask the engine, commit, then act."""
+        if isinstance(inp, NodeName):
+            self.engine.node_name = inp.name
+            self.store.put("node_name", inp.name)
+            return
+        actions = self.engine.handle(inp, at)
+        events = [Event(a.type, a.at, a.data) for a in actions if isinstance(a, Emit)]
+        self.store.commit(self.engine.state, events, at)
+        if events:
+            self._wake.set()
+        for a in actions:
+            if isinstance(a, (Send, Reply)):
+                self.tx.put(a)
+            elif isinstance(a, Silence):
+                self.tx.silence()
+            elif isinstance(a, Log):
+                getattr(log, a.level, log.info)(a.message)
+            if isinstance(a, Emit) and a.type in ("net.opened", "net.closed"):
+                self.write_status()
+
+    async def _consume(self) -> None:
+        while True:
+            at, inp = await self.queue.get()
+            try:
+                self.handle(inp, at)
+            except Exception:  # noqa: BLE001  (one bad input must not stop the station)
+                log.exception("could not handle %r", inp)
+
+    # ---- the website's config ---------------------------------------------------------------
+
+    def cached_config(self) -> NetConfig | None:
+        raw = self.store.get("config")
+        if not raw:
+            return None
+        try:
+            return NetConfig.parse(json.loads(raw))
+        except (ConfigError, ValueError) as e:
+            log.error("the saved copy of the website's config no longer reads (%s); waiting for a fresh one", e)
+            return None
+
+    async def fetch_config(self) -> NetConfig | None:
+        """A new config from the website, or None when there is nothing new to act on."""
+        etag = self.store.get("config_etag") if self.engine is not None else None
+        a = await self.site.config(etag)
+        if a.status == 304:
+            return None
+        if a.status != 200:
+            log.warning("could not fetch the website's config (%s); keeping the copy this station has", a.reason)
+            return None
+        try:
+            cfg = NetConfig.parse(a.body)
+        except ConfigError as e:
+            log.error("the website's config is not what contract v1 promises (%s); keeping the copy this station "
+                      "has", e)
+            return None
+        self.store.put("config", json.dumps(a.body, separators=(",", ":"), ensure_ascii=False))
+        self.store.put("config_etag", a.etag or "")
+        return cfg
+
+    async def _poll_config(self) -> None:
+        while True:
+            await asyncio.sleep(self.config_poll_s)
+            cfg = await self.fetch_config()
+            if cfg is not None:
+                self.radio.use_channel(cfg.channel)
+                self.put(ConfigUpdate(cfg))
+
+    async def _first_config(self) -> NetConfig:
+        cached = self.cached_config()
+        if cached is not None:
+            return cached
+        while True:
+            cfg = await self.fetch_config()
+            if cfg is not None:
+                return cfg
+            log.warning("no config yet: retrying in %d s", FIRST_CONFIG_RETRY_S)
+            await asyncio.sleep(FIRST_CONFIG_RETRY_S)
+
+    # ---- the loops --------------------------------------------------------------------------
+
+    async def _tick(self) -> None:
+        while True:
+            self.put(Tick(clock_synced=self.clock_synced()))
+            await asyncio.sleep(self.tick_s)
+
+    async def _deliver(self) -> None:
+        while True:
+            self._wake.clear()
+            wait = await self.delivery.step()
+            self._health_changed()
+            if wait is None:
+                try:
+                    await asyncio.wait_for(self._wake.wait(), IDLE_DELIVERY_S)
+                except asyncio.TimeoutError:
+                    pass
+            elif wait > 0:
+                await asyncio.sleep(wait)
+
+    def heartbeat_body(self) -> dict[str, Any]:
+        r = self.radio.status
+        net = self.engine.net if self.engine else None
+        return {"at": self.now_ms(), "uptime_s": int(self.clock() - self.started), "outbox": self.store.pending_count(),
+                "clock_synced": self.clock_synced(), "net": net["id"] if net else None,
+                "radio": {"connected": r.connected, "transport": r.transport, "firmware": r.firmware,
+                          "battery_mv": r.battery_mv}}
+
+    async def _heartbeat(self) -> None:
+        while True:
+            self.last_heartbeat = await self.site.heartbeat(self.heartbeat_body())
+            if self.last_heartbeat.status != 204:
+                log.debug("heartbeat: %s", self.last_heartbeat.reason)
+            self._health_changed()
+            self.write_status()
+            await asyncio.sleep(self.heartbeat_s)
+
+    def write_status(self) -> None:
+        """``status.json``, for ``meshcorenet status`` and ``doctor`` while the station runs."""
+        if self.engine is None:
+            return
+        net = self.engine.net
+        nxt = next_occurrence(self.engine.config.occurrences, self.now_ms())
+        hb = self.last_heartbeat
+        body = {
+            "pid": os.getpid(), "version": __version__, "station": self.cfg.station, "site": self.cfg.site,
+            "updated_at": self.now_ms(), "started_at": int(self.started * 1000), "clock_synced": self.clock_synced(),
+            "radio": {k: v for k, v in asdict(self.radio.status).items() if k != "changes"},
+            "channel": self.engine.config.channel, "node_name": self.engine.node_name,
+            "website": {"heartbeat": hb.status if hb else None, "heartbeat_reason": hb.reason if hb else None,
+                        "delivery": self.delivery.last.reason if self.delivery.last else None,
+                        "delivered": self.delivery.delivered},
+            "outbox": {"pending": self.store.pending_count(), "set_aside": self.store.set_aside_count()},
+            "net": None if not net else {k: net[k] for k in ("id", "kind", "title", "opens_at", "closes_at", "until")}
+            | {"checkins": len(net["checkins"])},
+            "next": None if not nxt else {"title": nxt.title, "date": nxt.date, "opens_at": nxt.opens_at},
+        }
+        path = self.cfg.status_file
+        tmp = path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(body, indent=1), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as e:
+            log.debug("could not write %s: %s", path, e)
+
+    async def start(self) -> list[asyncio.Task]:
+        """Everything up to the moment the station is running; returns its tasks."""
+        cfg = await self._first_config()
+        self.engine = Engine(self.cfg.station, cfg, now=self.now_ms(), state=self.store.load_state(),
+                             node_name=self.store.get("node_name") or None)
+        self.radio.use_channel(cfg.channel)
+        self.handle(Tick(clock_synced=self.clock_synced()), self.now_ms())
+        fresh = await self.fetch_config()
+        if fresh is not None:
+            self.radio.use_channel(fresh.channel)
+            self.handle(ConfigUpdate(fresh), self.now_ms())
+        self.write_status()
+        loops = [self._consume(), self._tick(), self.radio.run(), self.tx.run(), self._deliver(), self._heartbeat(),
+                 self._poll_config()]
+        return [asyncio.create_task(c) for c in loops]
+
+    async def run(self) -> None:
+        tasks = await self.start()
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await self.site.close()
+            self.store.close()
+
