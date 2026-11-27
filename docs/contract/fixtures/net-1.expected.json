@@ -1,0 +1,166 @@
+{
+  "_": "What one replay of net-1.json leaves in mcarc-mesh. A second replay must leave the same.",
+  "counts": {
+    "mesh_events": 17,
+    "mesh_stations": 1,
+    "mesh_nets": 2,
+    "mesh_messages": 5,
+    "mesh_receptions": 3,
+    "mesh_nodes": 2,
+    "mesh_registrations": 0
+  },
+  "responses": [
+    {
+      "stored": 4,
+      "duplicates": 0
+    },
+    {
+      "stored": 8,
+      "duplicates": 0
+    },
+    {
+      "stored": 5,
+      "duplicates": 0
+    }
+  ],
+  "replay_responses": [
+    {
+      "stored": 0,
+      "duplicates": 4
+    },
+    {
+      "stored": 0,
+      "duplicates": 8
+    },
+    {
+      "stored": 0,
+      "duplicates": 5
+    }
+  ],
+  "rows": {
+    "mesh_nets": [
+      {
+        "net": "kd5dx-test:1796088600000",
+        "station": "kd5dx-test",
+        "kind": "scheduled",
+        "net_slug": "mesh-net",
+        "net_date": "2026-11-30",
+        "title": "MCARC Mesh Net",
+        "channel": "#mcarc",
+        "opens_at": 1796088600000,
+        "closes_at": 1796092200000,
+        "opened_at": null,
+        "opened_by": null,
+        "closed_at": 1796092200000,
+        "status": "missed",
+        "checkins": 0
+      },
+      {
+        "net": "kd5dx-test:1796693400000",
+        "station": "kd5dx-test",
+        "kind": "scheduled",
+        "net_slug": "mesh-net",
+        "net_date": "2026-12-07",
+        "title": "MCARC Mesh Net",
+        "channel": "#mcarc",
+        "opens_at": 1796693400000,
+        "closes_at": 1796697900000,
+        "opened_at": 1796693401200,
+        "opened_by": null,
+        "closed_at": 1796697900000,
+        "status": "closed",
+        "checkins": 2
+      }
+    ],
+    "mesh_messages": [
+      {
+        "msg": "0f1e2d3c4b5a6978",
+        "kind": "bot",
+        "sender_call": "KD5DX",
+        "grid": null,
+        "lat": null,
+        "lon": null,
+        "loc_src": null,
+        "hops": 0
+      },
+      {
+        "msg": "1a2b3c4d5e6f7081",
+        "kind": "comment",
+        "sender_call": "N1CALL",
+        "grid": null,
+        "lat": 29.35,
+        "lon": -99.14,
+        "loc_src": "advert",
+        "hops": 1
+      },
+      {
+        "msg": "2b3c4d5e6f708192",
+        "kind": "checkin",
+        "sender_call": "N1CALL",
+        "grid": null,
+        "lat": null,
+        "lon": null,
+        "loc_src": null,
+        "hops": null
+      },
+      {
+        "msg": "3c4d5e6f70819203",
+        "kind": "bot",
+        "sender_call": "KD5DX",
+        "grid": null,
+        "lat": null,
+        "lon": null,
+        "loc_src": null,
+        "hops": 0
+      },
+      {
+        "msg": "9f2c41d07a3be511",
+        "kind": "checkin",
+        "sender_call": "N0CALL",
+        "grid": "EL09",
+        "lat": 29.36,
+        "lon": -98.88,
+        "loc_src": "grid",
+        "hops": 2
+      }
+    ],
+    "mesh_receptions": [
+      {
+        "msg": "1a2b3c4d5e6f7081",
+        "path": "[\"a1\"]",
+        "hash_size": 1,
+        "rssi": -101
+      },
+      {
+        "msg": "9f2c41d07a3be511",
+        "path": "[\"a1b2\",\"c3d4\"]",
+        "hash_size": 2,
+        "rssi": -97
+      },
+      {
+        "msg": "9f2c41d07a3be511",
+        "path": "[\"e5f6\"]",
+        "hash_size": 2,
+        "rssi": -110
+      }
+    ],
+    "mesh_nodes": [
+      {
+        "key": "a1b2c3d4e5f6",
+        "name": "Hondo Rptr",
+        "type": "repeater",
+        "lat": 29.348,
+        "lon": -99.141,
+        "advert_at": 1796690000000
+      },
+      {
+        "key": "c3d4e5f60718",
+        "name": "Castroville Room",
+        "type": "room",
+        "lat": null,
+        "lon": null,
+        "advert_at": null
+      }
+    ]
+  }
+}

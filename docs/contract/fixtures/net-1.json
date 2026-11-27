@@ -1,0 +1,310 @@
+{
+  "_": [
+    "A recorded-style MeshCore net, as three POST /api/mesh/v1/events batches from station \"kd5dx-test\".",
+    "Replaying it once must yield exactly net-1.expected.json; replaying it again must change no row.",
+    "Times are epoch ms. The net opens Monday 2026-12-07 at 19:30 Central (01:30Z on 8 December).",
+    "Callsigns N0CALL and N1CALL are placeholders. Values the site normalises on purpose: grid el09,",
+    "position 29.3612,-98.8789 (clamped to 2 places), path hash A1B2 and node key C3D4E5F60718 (lowercased),",
+    "and the 0,0 room-server position (stored as no position). radio.stats is a type the site does not know."
+  ],
+  "station": "kd5dx-test",
+  "batches": [
+    {
+      "schema": 1,
+      "station": "kd5dx-test",
+      "events": [
+        {
+          "seq": 1,
+          "type": "net.opened",
+          "at": 1796693401200,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "kind": "scheduled",
+            "net_slug": "mesh-net",
+            "date": "2026-12-07",
+            "title": "MCARC Mesh Net",
+            "channel": "#mcarc",
+            "opens_at": 1796693400000,
+            "closes_at": 1796697000000
+          }
+        },
+        {
+          "seq": 2,
+          "type": "node.seen",
+          "at": 1796693405000,
+          "data": {
+            "key": "a1b2c3d4e5f6",
+            "name": "Hondo Rptr",
+            "type": "repeater",
+            "lat": 29.348,
+            "lon": -99.141,
+            "advert_at": 1796690000000
+          }
+        },
+        {
+          "seq": 3,
+          "type": "node.seen",
+          "at": 1796693406000,
+          "data": {
+            "key": "C3D4E5F60718",
+            "name": "Castroville Room",
+            "type": "room",
+            "lat": 0,
+            "lon": 0,
+            "advert_at": null
+          }
+        },
+        {
+          "seq": 4,
+          "type": "net.message",
+          "at": 1796693401500,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "0f1e2d3c4b5a6978",
+            "sender": "KD5DX NetBot",
+            "text": "MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: CALL NAME CITY #MCARCNET (or QNI). No license needed. mcarc.org/nets/mesh",
+            "kind": "bot",
+            "station": "KD5DX",
+            "grid": null,
+            "loc": null,
+            "hops": 0,
+            "snr": null
+          }
+        }
+      ]
+    },
+    {
+      "schema": 1,
+      "station": "kd5dx-test",
+      "events": [
+        {
+          "seq": 5,
+          "type": "net.message",
+          "at": 1796693700000,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "9f2c41d07a3be511",
+            "sender": "N0CALL Alex",
+            "text": "N0CALL Alex Castroville el09 #MCARCNET",
+            "kind": "checkin",
+            "station": "N0CALL",
+            "grid": "el09",
+            "loc": {
+              "lat": 29.3612,
+              "lon": -98.8789,
+              "src": "grid"
+            },
+            "hops": 2,
+            "snr": 6.5
+          }
+        },
+        {
+          "seq": 6,
+          "type": "net.reception",
+          "at": 1796693700000,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "9f2c41d07a3be511",
+            "observer": "kd5dx-test",
+            "hash_size": 2,
+            "path": [
+              "A1B2",
+              "c3d4"
+            ],
+            "via": [
+              {
+                "hash": "a1b2",
+                "name": "Hondo Rptr",
+                "lat": 29.348,
+                "lon": -99.141,
+                "ambiguous": false
+              },
+              {
+                "hash": "c3d4",
+                "name": null
+              }
+            ],
+            "snr": 6.5,
+            "rssi": -97
+          }
+        },
+        {
+          "seq": 7,
+          "type": "net.reception",
+          "at": 1796693700400,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "9f2c41d07a3be511",
+            "observer": "kd5dx-test",
+            "hash_size": 2,
+            "path": [
+              "e5f6"
+            ],
+            "via": [
+              {
+                "hash": "e5f6",
+                "name": null
+              }
+            ],
+            "snr": 2.25,
+            "rssi": -110
+          }
+        },
+        {
+          "seq": 8,
+          "type": "net.message",
+          "at": 1796693880000,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "1a2b3c4d5e6f7081",
+            "sender": "N1CALL Sam",
+            "text": "Good signal here in Hondo",
+            "kind": "comment",
+            "station": "N1CALL",
+            "grid": null,
+            "loc": {
+              "lat": 29.3477,
+              "lon": -99.1412,
+              "src": "advert"
+            },
+            "hops": 1,
+            "snr": 3
+          }
+        },
+        {
+          "seq": 9,
+          "type": "net.reception",
+          "at": 1796693880000,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "1a2b3c4d5e6f7081",
+            "observer": "kd5dx-test",
+            "hash_size": 1,
+            "path": [
+              "a1"
+            ],
+            "via": [
+              {
+                "hash": "a1",
+                "name": "Hondo Rptr",
+                "lat": 29.348,
+                "lon": -99.141,
+                "ambiguous": true
+              }
+            ],
+            "snr": 3,
+            "rssi": -101
+          }
+        },
+        {
+          "seq": 10,
+          "type": "command",
+          "at": 1796696400000,
+          "data": {
+            "from_call": "N0CALL",
+            "key_fp": "0123456789abcdef",
+            "text": "NET EXTEND 15",
+            "accepted": true,
+            "reason": null
+          }
+        },
+        {
+          "seq": 11,
+          "type": "net.changed",
+          "at": 1796696400200,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "closes_at": 1796697900000
+          }
+        },
+        {
+          "seq": 12,
+          "type": "operator.pinned",
+          "at": 1796696400300,
+          "data": {
+            "call": "N0CALL",
+            "key_fp": "0123456789abcdef"
+          }
+        }
+      ]
+    },
+    {
+      "schema": 1,
+      "station": "kd5dx-test",
+      "events": [
+        {
+          "seq": 13,
+          "type": "net.message",
+          "at": 1796697000000,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "2b3c4d5e6f708192",
+            "sender": "N1CALL",
+            "text": "N1CALL Sam Devine #MCARCNET",
+            "kind": "checkin",
+            "station": "N1CALL",
+            "grid": null,
+            "loc": null,
+            "hops": null,
+            "snr": null
+          }
+        },
+        {
+          "seq": 14,
+          "type": "radio.stats",
+          "at": 1796697060000,
+          "data": {
+            "tx_queue": 0,
+            "airtime_pct": 1.5
+          }
+        },
+        {
+          "seq": 15,
+          "type": "net.message",
+          "at": 1796697900000,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "msg": "3c4d5e6f70819203",
+            "sender": "KD5DX NetBot",
+            "text": "MCARC Mesh Net roll call CLOSED. 2 checked in: N0CALL N1CALL. 73! mcarc.org/nets/mesh",
+            "kind": "bot",
+            "station": "KD5DX",
+            "grid": null,
+            "loc": null,
+            "hops": 0,
+            "snr": null
+          }
+        },
+        {
+          "seq": 16,
+          "type": "net.closed",
+          "at": 1796697900100,
+          "data": {
+            "net": "kd5dx-test:1796693400000",
+            "status": "closed",
+            "closed_at": 1796697900000,
+            "checkins": 2
+          }
+        },
+        {
+          "seq": 17,
+          "type": "net.closed",
+          "at": 1796697900200,
+          "data": {
+            "net": "kd5dx-test:1796088600000",
+            "status": "missed",
+            "closed_at": 1796092200000,
+            "checkins": 0,
+            "kind": "scheduled",
+            "net_slug": "mesh-net",
+            "date": "2026-11-30",
+            "title": "MCARC Mesh Net",
+            "channel": "#mcarc",
+            "opens_at": 1796088600000,
+            "closes_at": 1796092200000
+          }
+        }
+      ]
+    }
+  ]
+}

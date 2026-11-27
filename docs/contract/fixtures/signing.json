@@ -1,0 +1,54 @@
+{
+  "_": [
+    "TEST KEYS. Their private seeds are public, so these keys must NEVER be registered in Keystatic -> Net Stations",
+    "or in MESH_STATION_TOKENS. src/keystatic-content.test.ts fails if either public key appears in a Net Stations entry.",
+    "A seed is the 32-byte Ed25519 private key (RFC 8032). Ed25519 signatures are deterministic, so each vector",
+    "signature below is exactly what signing signing_string (UTF-8) with the seed must produce.",
+    "signing_string = \"MeshCoreNet-v1\\n\" + METHOD + \"\\n\" + PATH + \"\\n\" + TIME + \"\\n\" + hex SHA-256 of the body.",
+    "fingerprint = first 16 hex characters of the SHA-256 of the 32 raw public-key bytes."
+  ],
+  "station_key": {
+    "station": "kd5dx-test",
+    "seed": "aa5c3e42f56c3acbe3d7d8785655e4e2e6c079f6faf804fe6ed47d4141908b1b",
+    "public_key": "df95cc35a207ec8bdee3c6bf132937be641f5abd1a2563b5ec28d5e41dd689a1",
+    "fingerprint": "0163a8f1fe3a9ead"
+  },
+  "stranger_key": {
+    "station": null,
+    "seed": "69166f678507891974d2d982965fb341693081e3d1fb5a9d8e5a0de7477c68e8",
+    "public_key": "dbd838ac203bbc01e1206bf7e9b543948c693a6d1c58dad6ffdb92f09a0d8eac",
+    "fingerprint": "c3a7ddfd83bd131e"
+  },
+  "vectors": [
+    {
+      "name": "GET /config by the station key",
+      "method": "GET",
+      "path": "/api/mesh/v1/config",
+      "time": "1796691600000",
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signing_string": "MeshCoreNet-v1\nGET\n/api/mesh/v1/config\n1796691600000\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "5adad65abbdbd0898fd35298d776a3797a46cfd865a8f4be120abcefd95b66a615c67717dc040454691970db92b0c06203abb2cb45fd1b9c76f579ef0cea8e02"
+    },
+    {
+      "name": "POST /events (net-1 batch 1) by the station key",
+      "method": "POST",
+      "path": "/api/mesh/v1/events",
+      "time": "1796691601000",
+      "body": "{\"schema\":1,\"station\":\"kd5dx-test\",\"events\":[{\"seq\":1,\"type\":\"net.opened\",\"at\":1796693401200,\"data\":{\"net\":\"kd5dx-test:1796693400000\",\"kind\":\"scheduled\",\"net_slug\":\"mesh-net\",\"date\":\"2026-12-07\",\"title\":\"MCARC Mesh Net\",\"channel\":\"#mcarc\",\"opens_at\":1796693400000,\"closes_at\":1796697000000}},{\"seq\":2,\"type\":\"node.seen\",\"at\":1796693405000,\"data\":{\"key\":\"a1b2c3d4e5f6\",\"name\":\"Hondo Rptr\",\"type\":\"repeater\",\"lat\":29.348,\"lon\":-99.141,\"advert_at\":1796690000000}},{\"seq\":3,\"type\":\"node.seen\",\"at\":1796693406000,\"data\":{\"key\":\"C3D4E5F60718\",\"name\":\"Castroville Room\",\"type\":\"room\",\"lat\":0,\"lon\":0,\"advert_at\":null}},{\"seq\":4,\"type\":\"net.message\",\"at\":1796693401500,\"data\":{\"net\":\"kd5dx-test:1796693400000\",\"msg\":\"0f1e2d3c4b5a6978\",\"sender\":\"KD5DX NetBot\",\"text\":\"MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: CALL NAME CITY #MCARCNET (or QNI). No license needed. mcarc.org/nets/mesh\",\"kind\":\"bot\",\"station\":\"KD5DX\",\"grid\":null,\"loc\":null,\"hops\":0,\"snr\":null}}]}",
+      "body_sha256": "463c8c307f90498d07807b1a5adbda82cd8bf353c60cde36ec7b06b9867a28b5",
+      "signing_string": "MeshCoreNet-v1\nPOST\n/api/mesh/v1/events\n1796691601000\n463c8c307f90498d07807b1a5adbda82cd8bf353c60cde36ec7b06b9867a28b5",
+      "signature": "7993f2255bf134eb8652fc2649bf623aca66c4c567f4405d2c8e496d9d78ef95a188ce7e353862ffe89d4fe8e4eb4d14e9e99ccf6849e17c39b0719f203d3d0d"
+    },
+    {
+      "name": "POST /register by the stranger key",
+      "method": "POST",
+      "path": "/api/mesh/v1/register",
+      "time": "1796691602000",
+      "body": "{\"schema\":1,\"public_key\":\"dbd838ac203bbc01e1206bf7e9b543948c693a6d1c58dad6ffdb92f09a0d8eac\"}",
+      "body_sha256": "d81da484d951540d26db49537d42a1f5de6dbe558e73bece80623372cbaf4327",
+      "signing_string": "MeshCoreNet-v1\nPOST\n/api/mesh/v1/register\n1796691602000\nd81da484d951540d26db49537d42a1f5de6dbe558e73bece80623372cbaf4327",
+      "signature": "764101934de7bbd7ce04bbbcf7ad29aab13e8b4688dd3587cc2a1691e5e58d25d4764fc03f0a75161784f9a13808a70792c95bdbf9fb8fc65461b88193e2aa01"
+    }
+  ]
+}

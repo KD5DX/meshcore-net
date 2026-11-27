@@ -1,0 +1,253 @@
+# MeshCoreNet station API: contract v1
+
+This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
+its club's website. mcarc.org is the first implementation and the reference. The design
+behind it is [`docs/MESH_NET_DESIGN.md`](../MESH_NET_DESIGN.md) §6.9 and §7.2. This file
+is the exact rules. The examples in [`fixtures/`](fixtures/) are what the site and the
+station software both test against. This file and the fixtures move to the MeshCoreNet
+repository when it is published, and mcarc keeps a pinned copy for its tests.
+
+On mcarc.org the rules are enforced by `src/utils/mesh-contract.ts` (what may be sent),
+`mesh-auth.ts` (who sent it), `mesh-project.ts` (what it becomes in the database) and
+`mesh-config.ts` (what the station runs from).
+
+## Conventions
+
+- **Base path:** `/api/mesh/v1/`.
+- **Bodies are UTF-8 JSON.** A POST must send `Content-Type: application/json`. A body
+  that is not valid UTF-8 JSON is refused with 400.
+- **Every time is epoch milliseconds, UTC, as an integer**, between 2020 and 2100. A time
+  in seconds is refused with 400, and the problem says so. Display strings
+  (`until_local`) are for display only.
+- **A station id** is lowercase letters, digits and hyphens, 1–40 characters, starting
+  and ending with a letter or digit (`kd5dx-1`).
+- **A net id** is `<station id>:<opening time in epoch ms>`, e.g. `kd5dx-1:1796693400000`.
+- **Error bodies** are `{"error": "<code>", ...}`. A 400 lists up to 20 `problems`, each a
+  path and what is wrong with it (`events[3].data.closes_at: must be after opens_at`).
+
+## Authentication
+
+Every endpoint except `POST /register` needs one of two credentials. A request with
+neither gets 401 and writes nothing.
+
+### 1. A signature (the primary method)
+
+The station holds an Ed25519 key pair (RFC 8032). Its **public** key, 64 hex characters,
+is registered by an officer in Keystatic → *Net Stations*. The entry's name is the
+station's id. The private key never leaves the station.
+
+Each request carries three headers:
+
+| Header | Value |
+|---|---|
+| `X-MeshCoreNet-Key` | The key's **fingerprint**: the first 16 hex characters of the SHA-256 of the 32 raw public-key bytes |
+| `X-MeshCoreNet-Time` | The station's clock, epoch ms, 13 digits |
+| `X-MeshCoreNet-Signature` | The Ed25519 signature of the signing string, 128 hex characters |
+
+The **signing string** is five lines joined by `\n`, with no trailing newline, signed as
+UTF-8:
+
+```
+MeshCoreNet-v1
+<METHOD, upper case>
+<path and query exactly as requested, e.g. /api/mesh/v1/events>
+<the X-MeshCoreNet-Time value>
+<hex SHA-256 of the exact body bytes; for an empty body e3b0c442…b855>
+```
+
+The site refuses a time more than **5 minutes** from its own clock. A replay inside that
+window changes nothing, because every write is idempotent. A request that sends
+`X-MeshCoreNet-Key` is judged by its signature alone. A bad signature is never retried as
+a token.
+
+### 2. A token (for testing, and for sites that cannot check signatures)
+
+`Authorization: Bearer <token>`, where the token is 16–512 characters with no spaces. The
+site stores only its SHA-256. On mcarc.org that is the Worker secret `MESH_STATION_TOKENS`:
+entries of the form `<station id>:<hex sha256 of the token>`, separated by commas, spaces
+or new lines. A malformed entry is skipped and logged.
+
+### The station is the credential
+
+The station id comes from the credential: the Net Stations entry, or the token's entry.
+A body whose `station` field says anything else is refused with 400.
+
+### 401 reasons
+
+The 401 body is `{"error": "unauthorized", "reason": "<reason>"}`:
+
+| Reason | Meaning |
+|---|---|
+| `missing-credentials` | Neither credential was sent |
+| `unknown-key` | No active Net Stations entry has this fingerprint (or, for `/register`, the fingerprint is not that of the key in the body) |
+| `bad-time` | `X-MeshCoreNet-Time` is not 13 digits (seconds?) |
+| `clock-skew` | The time is more than 5 minutes off: sync the station's clock |
+| `bad-signature` | The signature does not verify: wrong key, or the body, path or method changed |
+| `bad-token` | The token is not listed, or the header is malformed |
+
+## Endpoints
+
+| Endpoint | Credential | Success | Errors |
+|---|---|---|---|
+| `GET /config` | Station | 200 config + `ETag`, or 304 | 401; 503 |
+| `POST /events` | Station | 200 `{"stored": n, "duplicates": m}` | 400, 401, 409, 413, 503 |
+| `POST /heartbeat` | Station | 204 | 400, 401, 413, 503 |
+| `POST /register` | Signed by the key in the body | 202 pending, or 200 registered | 400, 401, 413, 429, 503 |
+
+Any other method gets 405. What a station does with each status:
+
+| Status | Meaning | What the station does |
+|---|---|---|
+| 400 | The request is wrong; nothing was written | Log it and set the batch aside. Resending the same thing will not help |
+| 401 | The credential failed; nothing was written | Report the `reason` (`meshcorenet doctor`); keep the batch |
+| 409 | `POST /events` only: a `seq` was reused for a different event; nothing was written | Renumber the outbox above `max_seq` and resend |
+| 413 | Too large; nothing was written | Split the batch |
+| 429 | `POST /register` only: 20 registrations are already pending | Try again later |
+| 503 | The site cannot do its part; nothing was written | Keep everything and retry with backoff |
+
+503 is never used for the station's own mistakes, so a station can always retry a 503.
+
+### `GET /config`
+
+What the station runs from. Send `If-None-Match` with the last `ETag` you got: 304 means
+nothing you act on has changed. The tag is weak and ignores `generated_at`. 503 means the
+site's content did not load. Keep the copy you have, and never read a 503 as "no nets".
+
+```json
+{
+  "schema": 1,
+  "generated_at": 1796170000000,
+  "timezone": "America/Chicago",
+  "club_call": "KD5DX",
+  "channel": "#mcarc",
+  "checkin_tag": "#MCARCNET",
+  "live_url": "mcarc.org/nets/mesh",
+  "operators": ["KD5DX", "N0CALL"],
+  "hidden_stations": [],
+  "publish_messages": true,
+  "announcements": { "mode": "count", "count": 1, "every_minutes": null, "include_new": true },
+  "wording": {
+    "scheduled": { "open": "…", "announce": "…", "close": "…" },
+    "open": { "open": "…", "announce": "…", "close": "…" },
+    "drill": { "open": "…", "announce": "…", "close": "…" },
+    "emergency": { "open": "…", "close": "…" }
+  },
+  "occurrences": [
+    { "net_slug": "mesh-net", "title": "MCARC Mesh Net", "date": "2026-12-07",
+      "opens_at": 1796693400000, "closes_at": 1796697000000, "until_local": "8:30 PM" }
+  ]
+}
+```
+
+- `operators`: the callsigns that may command the station by direct message. Officers set
+  the list. Left blank, it is the club call and every member callsign.
+- `announcements`: `count` is set only in `count` mode and `every_minutes` only in `every`
+  mode. The other one is `null`.
+- `occurrences`: every ACTIVE mesh net for the next 8 weeks, sorted by `opens_at`. A net
+  stays in the list until it closes, so a station that restarts mid-net still finds it.
+  The times are computed by the same code as the site's calendar feed, so the two cannot
+  disagree, across DST changes included. A net with no start time is left out (and logged).
+
+### `POST /events`
+
+One batch from the station's outbox: `{"schema": 1, "station": "<id>", "events": [...]}`.
+At most **100 events** and **256 KB**. Each event is
+`{"seq": <int ≥ 1>, "type": "<type>", "at": <epoch ms>, "data": {…}}`.
+
+- **All or nothing.** One D1 transaction. One bad event refuses the batch with 400.
+- **Idempotent.** `(station, seq)` is unique. An event resent with the same `seq` and the
+  same content is counted in `duplicates` and changes nothing. "Same content" means the
+  same `type`, `at` and `data` after the site's normalisation, with key order ignored.
+- **A reused seq is a conflict.** An event resent with an existing `seq` and DIFFERENT
+  content refuses the whole batch with 409:
+  `{"error": "seq-conflict", "conflicts": [<seq>, …], "max_seq": <highest stored>}`. That
+  happens when a station loses its store and starts counting again. Without the 409, every
+  new event would be dropped quietly as a "duplicate".
+- **Own nets only.** `net.opened`, `net.changed` and `net.closed` must name a net whose id
+  starts with the sending station's id. A `net.reception`'s `observer` must be the sending
+  station.
+- **Unique within the batch.** The same `seq` twice in one batch is refused.
+- **Forward compatible.** An event whose type is well formed (`[a-z][a-z0-9_]*`, dotted)
+  but unknown is stored as sent and otherwise ignored. A known event may carry fields this
+  contract does not list. They are stored as sent.
+- **Privacy.** The site clamps a member's position (`net.message` `loc`) to 2 decimal
+  places, about 1 km, before storing it. Repeater and room-server positions are kept as
+  published. A position of exactly `0, 0` (MeshCore's "none") is stored as no position.
+  Hex values are lowercased and grid squares normalised (`EL09ab`).
+
+| Event | Fields (`?` = optional; null is the same as absent) |
+|---|---|
+| `net.opened` | `net` (own), `kind` (`scheduled`/`open`/`drill`/`emergency`), `title` ≤ 200, `channel` ≤ 100, `opens_at`, `closes_at` (after `opens_at`); `net_slug` and `date` (YYYY-MM-DD) required for `scheduled`, else `?`; `opened_by?` (callsign, for a commanded net) |
+| `net.changed` | `net` (own), `closes_at` |
+| `net.message` | `net`, `msg` (hex, 8–64), `sender` ≤ 100, `text` ≤ 500, `kind` (`checkin`/`comment`/`bot`), `station?` (the sender's callsign) ≤ 40, `grid?` (Maidenhead), `loc?` `{lat, lon, src?}`, `hops?` 0–64, `snr?` |
+| `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
+| `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
+| `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
+| `command` | `from_call`, `key_fp` (hex), `text` ≤ 500, `accepted` (bool), `reason?` |
+| `operator.pinned` | `call`, `key_fp` (hex) |
+
+A `net.changed` for a net the site has no row for changes no row. Send `net.opened` first.
+The outbox's order does that.
+
+### `POST /heartbeat`
+
+Every 30 seconds, always, outside the outbox (a stale heartbeat is worthless). Only the
+latest is kept, timed by the **site's** clock, so "station offline" never depends on the
+station's clock.
+
+```json
+{ "schema": 1, "station": "kd5dx-1", "at": 1796693400000, "version": "0.2.0",
+  "uptime_s": 3600, "outbox": 0, "clock_synced": true, "net": null,
+  "radio": { "connected": true, "transport": "usb", "firmware": "v1.14.0", "battery_mv": null } }
+```
+
+Required: `schema`, `station`, `at`, `version`, and `radio.connected`, which the
+station-offline alert reads. The rest is optional. `transport` is `usb`, `ble` or `tcp`.
+At most 8 KB.
+
+### `POST /register`
+
+`{"schema": 1, "public_key": "<64 hex>"}`, at most 2 KB, signed (as above) by that same
+key, which proves the sender holds it.
+
+- **200** `{"status": "registered", "station": "<id>"}`: the key is already an active Net
+  Stations entry.
+- **202** `{"status": "pending", "fingerprint": "<fp>"}`: recorded, or already recorded,
+  for an officer to approve by copying the key into Net Stations. Repeating it adds
+  nothing.
+- **429** `{"error": "too-many-pending"}`: 20 are already pending.
+
+Registration grants nothing. It stores the key, its fingerprint and when it was first and
+last asked for. There is no free text. A pending registration expires 7 days after it was
+first made.
+
+## Fixtures
+
+| File | What it is | What a test must show |
+|---|---|---|
+| [`fixtures/net-1.json`](fixtures/net-1.json) | A recorded-style net in three `POST /events` batches from station `kd5dx-test`. It includes values the site normalises on purpose | Each batch is accepted |
+| [`fixtures/net-1.expected.json`](fixtures/net-1.expected.json) | The responses and rows one replay must produce | One replay gives exactly these. A second gives all duplicates and changes no row |
+| [`fixtures/signing.json`](fixtures/signing.json) | Two **test-only** key pairs and three signed requests | The station's signing string, body hash and signature match each vector byte for byte (Ed25519 is deterministic) |
+
+⚠️ The test keys' private halves are published, so they must never be registered. mcarc's
+Keystatic reader test fails if one appears in Net Stations.
+
+## Testing on mcarc.org's own code
+
+- `npm test` runs the contract, the signing vectors, and the projection SQL against SQLite
+  itself (`node:sqlite`): one replay of `net-1` must equal `net-1.expected.json`, and a
+  second must change no column of any row.
+- **In workerd, against local D1** (never against a Cloudflare preview: previews use the
+  production database):
+  1. `npx wrangler d1 migrations apply mcarc-mesh --local`
+  2. Temporarily add a Net Stations entry `src/content/meshStations/kd5dx-test.yaml` with
+     the test station key from `signing.json`. **Delete it afterwards.**
+  3. Optionally put `MESH_STATION_TOKENS='name:<sha256>'` in `dist/server/.dev.vars`
+     after building.
+  4. `npm run build`, then `npx astro preview`, and replay `net-1` with signed requests.
+
+## Versioning
+
+`schema: 1` is in every body. A body with any other `schema` is refused with 400, and
+nothing is written. Within schema 1, new event types and new optional fields may be
+added. Anything that changes the meaning of an existing field is schema 2.
