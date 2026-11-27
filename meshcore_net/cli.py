@@ -1,19 +1,527 @@
 """The ``meshcorenet`` command (also ``mcnet``).
 
-v0.2 so far has the net logic and its simulator. ``setup``, ``register``, ``doctor``,
-``run`` and the rest arrive with the radio and website adapters.
+    meshcorenet setup            the radio, the club's website, this station's id; makes the station key
+    meshcorenet register         ask the website to register this station's key
+    meshcorenet doctor           check everything a net needs, and say what to fix
+    meshcorenet run              run the station (what the service runs)
+    meshcorenet status           what the station is doing, the next net, the last events
+    meshcorenet listen           receive only: print what the node hears; never transmits
+    meshcorenet install-service  run the station at boot (Linux, systemd)
+    meshcorenet update           upgrade MeshCoreNet and restart the service
+    meshcorenet simulate         run a net with no radio and no website
+
+Everything lives in one folder: ``~/.config/meshcorenet`` unless ``--home`` or
+``MESHCORENET_HOME`` says otherwise.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import getpass
 import json
+import logging
+import os
+import shutil
+import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__
 from .contract import STATION_ID, check_batch
-from .sim import DEFAULT_STATION, SCENARIOS, run
+from .localconfig import CONFIG_FILE, LocalConfig, LocalConfigError, default_home, render
+from .netconfig import ConfigError, NetConfig
+from .radio import TRANSPORTS, Radio, RadioSettings, find_serial_ports
+from .schedule import next_occurrence
+from .signing import KeyFileError, StationKey
+from .sim import DEFAULT_STATION, SCENARIOS, run as run_scenario
+from .site import Site, check_site_url
+from .store import Store
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover  (Windows: no lock; run one station at a time)
+    fcntl = None
+
+OK, FAIL, WARN = "✓", "✗", "!"
+RADIO_CHECK_S = 45
+
+# What to do about each 401 reason (contract v1).
+UNAUTHORIZED_ADVICE = {
+    "missing-credentials": "this station sent no credential: run `meshcorenet setup`",
+    "unknown-key": "the website does not know this key yet: run `meshcorenet register`, then ask an officer to add "
+                   "the key to Net Stations",
+    "bad-time": "this computer's clock is not sending epoch milliseconds: check the clock",
+    "clock-skew": "this computer's clock is more than 5 minutes off: synchronise it (NTP)",
+    "bad-signature": "the signature did not verify: is station.key the key the website has?",
+    "bad-token": "the website does not accept this token: check it with the club's website admin",
+}
+
+
+def say(mark: str, what: str, detail: str = "") -> None:
+    print(f" {mark} {what}" + (f": {detail}" if detail else ""))
+
+
+def home_of(args) -> Path:
+    return Path(args.home).expanduser() if args.home else default_home()
+
+
+def load_config(args) -> LocalConfig:
+    try:
+        return LocalConfig.load(home_of(args))
+    except LocalConfigError as e:
+        raise SystemExit(f"meshcorenet: {e}") from None
+
+
+def make_site(cfg: LocalConfig) -> Site:
+    key = None
+    if cfg.key_file.exists() or not cfg.token:
+        try:
+            key = StationKey.load(cfg.key_file)
+        except KeyFileError as e:
+            raise SystemExit(f"meshcorenet: {e}") from None
+    return Site(cfg.site, cfg.station, key=key, token=cfg.token)
+
+
+@contextlib.contextmanager
+def station_lock(cfg: LocalConfig, *, hold: bool):
+    """The running station holds a lock on ``station.lock``; ``doctor`` and ``listen`` use it
+    to tell whether the node is already taken. Yields True when this process has the lock."""
+    if fcntl is None:
+        yield True
+        return
+    cfg.home.mkdir(parents=True, exist_ok=True)
+    with open(cfg.lock_file, "a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            if hold:
+                f.seek(0)
+                f.truncate()
+                f.write(str(os.getpid()))
+                f.flush()
+            yield True
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def station_running(cfg: LocalConfig) -> bool:
+    with station_lock(cfg, hold=False) as mine:
+        return not mine
+
+
+def read_status(cfg: LocalConfig) -> dict | None:
+    try:
+        return json.loads(cfg.status_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def when(ms: int | None, tz: str | None = None) -> str:
+    if not ms:
+        return "-"
+    from zoneinfo import ZoneInfo
+    return datetime.fromtimestamp(ms / 1000, ZoneInfo(tz) if tz else None).strftime("%a %Y-%m-%d %H:%M")
+
+
+def cached_netconfig(cfg: LocalConfig) -> NetConfig | None:
+    if not cfg.db_file.exists():
+        return None
+    store = Store(cfg.db_file)
+    try:
+        raw = store.get("config")
+        return NetConfig.parse(json.loads(raw)) if raw else None
+    except (ConfigError, ValueError):
+        return None
+    finally:
+        store.close()
+
+
+# ---- setup ----------------------------------------------------------------------------------------
+
+def ask(prompt: str, default: str = "") -> str:
+    if not sys.stdin.isatty():
+        return default
+    answer = input(f"{prompt}" + (f" [{default}]" if default else "") + ": ").strip()
+    return answer or default
+
+
+async def scan_ble(seconds: float = 6) -> list[tuple[str, str]]:
+    from bleak import BleakScanner
+
+    found = await BleakScanner.discover(timeout=seconds)
+    return sorted({(d.name, d.address) for d in found if d.name and d.name.startswith("MeshCore")})
+
+
+def setup(args) -> int:
+    home = home_of(args)
+    try:
+        old = LocalConfig.load(home)
+    except LocalConfigError:
+        old = None
+    r = old.radio if old else RadioSettings(transport="usb" if find_serial_ports() else "ble")
+
+    transport = args.transport or ask(f"How is the node connected ({', '.join(TRANSPORTS)})", r.transport)
+    port, address, pin, host, tcp_port = r.port, r.address, r.pin, r.host, r.tcp_port
+    if transport == "usb":
+        ports = find_serial_ports()
+        print(f"USB serial devices: {', '.join(ports) or 'none found'}")
+        port = args.port or ask("Serial device (auto = the first one)", port or "auto")
+    elif transport == "ble":
+        address = args.address
+        if address is None and sys.stdin.isatty():
+            print("Looking for MeshCore nodes over Bluetooth (disconnect the phone app from the node first)...")
+            nodes = asyncio.run(scan_ble())
+            for name, addr in nodes:
+                print(f"   {name}   ({addr})")
+            address = ask("The node's name or address (empty = the first MeshCore node found)",
+                          nodes[0][0] if len(nodes) == 1 else r.address)
+        address = r.address if address is None else address
+        pin = args.pin if args.pin is not None else pin
+    elif transport == "tcp":
+        host = args.host or ask("The node's address", host)
+        tcp_port = args.tcp_port or tcp_port
+    try:
+        radio = RadioSettings(transport=transport, port=port, address=address, pin=pin, host=host,
+                              tcp_port=int(tcp_port))
+    except ValueError as e:
+        print(f"meshcorenet: {e}", file=sys.stderr)
+        return 2
+
+    site = args.site or ask("The club's website", old.site if old else "https://")
+    try:
+        site = check_site_url(site)
+    except ValueError as e:
+        print(f"meshcorenet: {e}", file=sys.stderr)
+        return 2
+    station = args.station or ask("This station's id (its name in the website's Net Stations, e.g. kd5dx-1)",
+                                  old.station if old else "")
+    if not STATION_ID.fullmatch(station or ""):
+        print(f"meshcorenet: {station!r} is not a station id (lowercase letters, digits and hyphens, e.g. kd5dx-1)",
+              file=sys.stderr)
+        return 2
+    token_env = args.token_env if args.token_env is not None else (old.token_env if old else "")
+
+    home.mkdir(parents=True, exist_ok=True)
+    (home / CONFIG_FILE).write_text(render(station, site, radio, token_env), encoding="utf-8")
+    cfg = LocalConfig.load(home)
+    if cfg.key_file.exists():
+        key = StationKey.load(cfg.key_file)
+        made = "kept the existing station key"
+    else:
+        key = StationKey.generate()
+        key.save(cfg.key_file)
+        made = "made a new station key"
+    print(f"\nSaved {home / CONFIG_FILE}; {made} ({cfg.key_file}).\n")
+    print(f"  Station id   {station}")
+    print(f"  Fingerprint  {key.fingerprint}")
+    print(f"  Public key   {key.public_key}\n")
+    print("Next: an officer adds this station to the website (Keystatic -> Net Stations, named "
+          f"{station}, with the public key above),\nor run `meshcorenet register` to send the key to the website "
+          "for approval. Then `meshcorenet doctor`.")
+    return 0
+
+
+# ---- register -------------------------------------------------------------------------------------
+
+def register(args) -> int:
+    cfg = load_config(args)
+    site = make_site(cfg)
+    if site.key is None:
+        print("meshcorenet: registering needs the station key; this station uses a token, which the website's "
+              "admin sets up instead", file=sys.stderr)
+        return 2
+
+    async def go():
+        try:
+            return await site.register()
+        finally:
+            await site.close()
+
+    a = asyncio.run(go())
+    body = a.body if isinstance(a.body, dict) else {}
+    if a.status == 200:
+        known = body.get("station")
+        print(f"Registered: the website accepts this station as {known!r}.")
+        if known != cfg.station:
+            print(f"meshcorenet: but config.toml says station = {cfg.station!r}. Change it to {known!r} "
+                  "(`meshcorenet setup --station ...`), or the website will refuse its reports.", file=sys.stderr)
+            return 1
+        return 0
+    if a.status == 202:
+        print(f"Pending: the website has this station's key, waiting for an officer.\n"
+              f"  Fingerprint  {site.key.fingerprint}   (read this out to the officer to confirm)\n"
+              f"  Public key   {site.key.public_key}\n"
+              f"The officer adds it in Keystatic -> Net Stations, named {cfg.station}. Run `meshcorenet register` "
+              "again afterwards: it says \"Registered\" once the website has deployed the change.")
+        return 0
+    if a.status == 429:
+        print("meshcorenet: the website already has 20 registrations waiting; try again later", file=sys.stderr)
+    else:
+        print(f"meshcorenet: registration failed: {a.reason}", file=sys.stderr)
+    return 1
+
+
+# ---- doctor ---------------------------------------------------------------------------------------
+
+async def check_radio(cfg: LocalConfig, channel: str | None):
+    """Connect once, look, and let go. Never adds a channel or transmits."""
+    r = Radio(cfg.radio, lambda inp: None, add_channel=False)
+    if channel:
+        r.use_channel(channel)
+    try:
+        await asyncio.wait_for(r._connect(), RADIO_CHECK_S)
+        return r.status, None
+    except Exception as e:  # noqa: BLE001
+        return None, f"{e or type(e).__name__}. {cfg.radio.hint()}"
+    finally:
+        with contextlib.suppress(Exception):
+            await r._close()
+
+
+def doctor(args) -> int:
+    from .runner import system_clock_synced
+
+    failures = 0
+
+    def fail(what, detail):
+        nonlocal failures
+        failures += 1
+        say(FAIL, what, detail)
+
+    print(f"MeshCoreNet {__version__}")
+    try:
+        cfg = LocalConfig.load(home_of(args))
+    except LocalConfigError as e:
+        fail("settings", str(e))
+        return 1
+    say(OK, "settings", f"station {cfg.station}, website {cfg.site}, radio over {cfg.radio.transport}")
+
+    try:
+        site = make_site(cfg)
+    except SystemExit as e:
+        fail("credential", str(e))
+        return 1
+    if site.key:
+        say(OK, "station key", f"fingerprint {site.key.fingerprint}")
+    else:
+        say(OK, "token", f"from ${cfg.token_env}")
+
+    if system_clock_synced():
+        say(OK, "clock", "synchronised" if sys.platform.startswith("linux") else "trusted (only Linux can check)")
+    else:
+        fail("clock", "not synchronised: scheduled nets will not open until it is (check NTP)")
+
+    async def website():
+        try:
+            return await site.config()
+        finally:
+            await site.close()
+
+    answer = asyncio.run(website())
+    netcfg = None
+    if answer.status == 200:
+        say(OK, "website", "reachable, and it accepts this station")
+        try:
+            netcfg = NetConfig.parse(answer.body)
+        except ConfigError as e:
+            fail("net config", f"the website's config does not read: {e}")
+    elif answer.status == 401:
+        reason = answer.body.get("reason", "") if isinstance(answer.body, dict) else ""
+        fail("website", f"refused this station ({reason}): {UNAUTHORIZED_ADVICE.get(reason, answer.reason)}")
+    elif answer.status == 0:
+        fail("website", f"{answer.reason}: check the internet connection and the address in config.toml")
+    else:
+        fail("website", f"{answer.reason}: the website cannot serve its config right now")
+    netcfg = netcfg or cached_netconfig(cfg)
+
+    if netcfg:
+        nxt = next_occurrence(netcfg.occurrences, int(time.time() * 1000))
+        say(OK, "net", f"channel {netcfg.channel}, tag {netcfg.checkin_tag}, {len(netcfg.operators)} operator(s)")
+        say(OK if nxt else WARN, "schedule",
+            f"next: {nxt.title}, {when(nxt.opens_at, netcfg.timezone)}" if nxt else
+            "no scheduled net in the next 8 weeks (commanded nets still work)")
+
+    if station_running(cfg):
+        st = read_status(cfg) or {}
+        radio = st.get("radio") or {}
+        age = (time.time() * 1000 - (st.get("updated_at") or 0)) / 1000
+        if radio.get("connected") and radio.get("channel_slot") is not None:
+            say(OK, "radio", f"the running station is connected to {radio.get('node_name')!r} (firmware "
+                             f"{radio.get('firmware')}), channel in slot {radio.get('channel_slot')}; "
+                             f"status {age:.0f} s old")
+        else:
+            fail("radio", f"the running station reports: {radio.get('problem') or 'not connected'}")
+    else:
+        status, error = asyncio.run(check_radio(cfg, netcfg.channel if netcfg else None))
+        if error:
+            fail("radio", error)
+        else:
+            say(OK, "radio", f"{status.node_name!r} over {cfg.radio.transport}, firmware {status.firmware}"
+                             + (f", battery {status.battery_mv} mV" if status.battery_mv else ""))
+            if netcfg and status.channel_slot is None:
+                if netcfg.channel.startswith("#"):
+                    say(WARN, "channel", f"the node has no {netcfg.channel}; the station adds it when it starts")
+                else:
+                    fail("channel", f"the node has no channel {netcfg.channel!r}: add it in the MeshCore app")
+            elif netcfg:
+                say(OK, "channel", f"{netcfg.channel} in slot {status.channel_slot}")
+            if status.node_name and "bot" not in status.node_name.lower():
+                say(WARN, "node name", f"{status.node_name!r}: community bot guidelines ask for \"bot\" in a "
+                                       "station's name")
+
+    if cfg.db_file.exists():
+        store = Store(cfg.db_file)
+        pending, aside = store.pending_count(), store.set_aside_count()
+        store.close()
+        say(OK if pending < 100 else WARN, "outbox", f"{pending} event(s) waiting to be delivered"
+            + (f", {aside} refused by the website (see `meshcorenet status`)" if aside else ""))
+    print("All good." if not failures else f"{failures} problem(s) to fix.")
+    return 1 if failures else 0
+
+
+# ---- run, status, listen --------------------------------------------------------------------------
+
+def setup_logging(verbose: bool) -> None:
+    fmt = "%(asctime)s %(levelname)s %(message)s" if sys.stderr.isatty() else "%(levelname)s %(name)s: %(message)s"
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format=fmt, datefmt="%H:%M:%S")
+    logging.getLogger("meshcore").setLevel(logging.WARNING)
+    logging.getLogger("bleak").setLevel(logging.WARNING)
+
+
+def run(args) -> int:
+    from .runner import Station
+
+    cfg = load_config(args)
+    setup_logging(args.verbose)
+    with station_lock(cfg, hold=True) as mine:
+        if not mine:
+            print("meshcorenet: this station is already running (see `meshcorenet status`)", file=sys.stderr)
+            return 1
+        site = make_site(cfg)
+        logging.getLogger("meshcorenet").info("MeshCoreNet %s: station %s, website %s, radio over %s", __version__,
+                                              cfg.station, cfg.site, cfg.radio.transport)
+        try:
+            asyncio.run(Station(cfg, site=site).run())
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
+def status(args) -> int:
+    cfg = load_config(args)
+    st = read_status(cfg)
+    running = station_running(cfg)
+    print(f"Station {cfg.station}: " + ("running" if running else "NOT running")
+          + (f" (pid {st.get('pid')}, MeshCoreNet {st.get('version')})" if st and running else ""))
+    if st:
+        r, w, o = st.get("radio") or {}, st.get("website") or {}, st.get("outbox") or {}
+        print(f"  Radio     {'connected to ' + repr(r.get('node_name')) if r.get('connected') else 'NOT connected'}"
+              f" over {r.get('transport')}" + (f", {r.get('problem')}" if r.get("problem") else ""))
+        print(f"  Channel   {st.get('channel')} (slot {r.get('channel_slot')})")
+        print(f"  Website   heartbeat {w.get('heartbeat') or '-'}; {w.get('delivered', 0)} events delivered since start"
+              + (f"; last delivery problem: {w.get('delivery')}" if w.get("delivery") else ""))
+        print(f"  Outbox    {o.get('pending', 0)} waiting, {o.get('set_aside', 0)} refused")
+        net = st.get("net")
+        print("  Net       " + (f"{net['kind']} net {net['title']!r} open until {net['until']}, "
+                                f"{net['checkins']} checked in" if net else "none open"))
+        nxt = st.get("next")
+        print("  Next      " + (f"{nxt['title']}, {when(nxt['opens_at'])}" if nxt else "none scheduled"))
+        print(f"  Updated   {when(st.get('updated_at'))}" + ("" if running else " (the last time it ran)"))
+    if cfg.db_file.exists():
+        store = Store(cfg.db_file)
+        recent = store.recent(args.events)
+        store.close()
+        if recent:
+            print(f"\nLast {len(recent)} events:")
+        for e in recent:
+            state = "sent" if e["sent_at"] else ("REFUSED: " + e["set_aside"] if e["set_aside"] else "waiting")
+            d = e["data"]
+            what = d.get("text") or d.get("status") or d.get("name") or d.get("net") or ""
+            print(f"  {e['seq']:>6}  {when(e['at'])}  {e['type']:<15} {str(what)[:60]:<60}  {state}")
+    return 0
+
+
+def listen(args) -> int:
+    from .engine import Advert, ChannelMessage, DirectMessage, Heard
+
+    cfg = load_config(args)
+    setup_logging(args.verbose)
+    if station_running(cfg):
+        print("meshcorenet: the station is running and has the node; stop it first, or watch its log "
+              "(`journalctl -u meshcorenet -f`)", file=sys.stderr)
+        return 1
+    netcfg = cached_netconfig(cfg)
+    channel = args.channel or (netcfg.channel if netcfg else "")
+
+    def show(inp) -> None:
+        t = time.strftime("%H:%M:%S")
+        if isinstance(inp, ChannelMessage):
+            print(f"{t}  {inp.text}   ({'?' if inp.hops is None else inp.hops} hops, SNR {inp.snr})", flush=True)
+        elif isinstance(inp, Heard):
+            route = " > ".join(inp.path) or "direct"
+            print(f"{t}     heard via {route}   ({inp.hash_size}-byte ids, SNR {inp.snr}, RSSI {inp.rssi})", flush=True)
+        elif isinstance(inp, DirectMessage):
+            print(f"{t}  DM from {inp.key}: {inp.text}", flush=True)
+        elif isinstance(inp, Advert):
+            pos = f"{inp.lat:.3f},{inp.lon:.3f}" if inp.lat is not None else "no position"
+            print(f"{t}  advert: {inp.name} ({inp.type}, {pos})", flush=True)
+
+    print(f"Listening on {channel or '(no channel known: pass --channel)'}. Nothing is transmitted. Ctrl-C stops.")
+    radio = Radio(cfg.radio, show, add_channel=False)
+    radio.use_channel(channel)
+    try:
+        asyncio.run(radio.run())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+# ---- install-service, update, simulate -------------------------------------------------------------
+
+def install_service(args) -> int:
+    from .service import can_install, install, unit_text
+
+    cfg = load_config(args)
+    user = args.user or os.environ.get("SUDO_USER") or getpass.getuser()
+    exe = shutil.which("meshcorenet") or str(Path(sys.argv[0]).resolve())
+    text = unit_text(station=cfg.station, user=user, home=cfg.home, exe=exe)
+    why = can_install()
+    if args.print or why:
+        print(text)
+        if why and not args.print:
+            print(f"meshcorenet: cannot install it here: {why}.", file=sys.stderr)
+            if why == "needs root":
+                print(f"Run: sudo {exe} install-service --home {cfg.home} --user {user}", file=sys.stderr)
+            return 1
+        return 0
+    for c in install(text):
+        print("ran:", " ".join(c))
+    print("The station now starts at boot. Logs: journalctl -u meshcorenet -f")
+    return 0
+
+
+def update(args) -> int:
+    uv = shutil.which("uv")
+    command = [uv, "tool", "upgrade", "meshcore-net"] if uv else [sys.executable, "-m", "pip", "install", "-U",
+                                                                   "meshcore-net"]
+    print("running:", " ".join(command))
+    if subprocess.run(command).returncode != 0:
+        return 1
+    if Path("/etc/systemd/system/meshcorenet.service").exists():
+        restart = ["systemctl", "restart", "meshcorenet"]
+        if os.geteuid() != 0:
+            restart = ["sudo", *restart]
+        print("running:", " ".join(restart))
+        return subprocess.run(restart).returncode
+    print("Restart the station to use the new version.")
+    return 0
 
 
 def simulate(args: argparse.Namespace) -> int:
@@ -21,7 +529,7 @@ def simulate(args: argparse.Namespace) -> int:
         print(f"meshcorenet: {args.station!r} is not a station id (lowercase letters, digits, hyphens)",
               file=sys.stderr)
         return 2
-    result = run(SCENARIOS[args.scenario](), args.station)
+    result = run_scenario(SCENARIOS[args.scenario](), args.station)
     if not args.quiet:
         print("\n".join(result.transcript))
     batches = result.batches()
@@ -40,7 +548,37 @@ def simulate(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="meshcorenet", description="MeshCoreNet: a MeshCore roll-call net station")
     parser.add_argument("--version", action="version", version=f"meshcorenet {__version__}")
+    parser.add_argument("--home", help="the station's folder (default ~/.config/meshcorenet, or $MESHCORENET_HOME)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("setup", help="set up this station: the radio, the club's website, its id and key")
+    p.add_argument("--station", help="this station's id, e.g. kd5dx-1")
+    p.add_argument("--site", help="the club's website, e.g. https://mcarc.org")
+    p.add_argument("--transport", choices=TRANSPORTS)
+    p.add_argument("--port", help="usb: the serial device (default auto)")
+    p.add_argument("--address", help="ble: the node's name or address (empty: the first MeshCore node)")
+    p.add_argument("--pin", help="ble: the pairing PIN")
+    p.add_argument("--host", help="tcp: the node's address")
+    p.add_argument("--tcp-port", type=int)
+    p.add_argument("--token-env", help="the token method: the environment variable holding the token")
+    p.set_defaults(func=setup)
+
+    sub.add_parser("register", help="ask the website to register this station's key").set_defaults(func=register)
+    sub.add_parser("doctor", help="check everything a net needs, and say what to fix").set_defaults(func=doctor)
+    sub.add_parser("run", help="run the station").set_defaults(func=run)
+    p = sub.add_parser("status", help="what the station is doing, the next net, the last events")
+    p.add_argument("--events", type=int, default=10, help="how many recent events to show (default 10)")
+    p.set_defaults(func=status)
+    p = sub.add_parser("listen", help="receive only: print what the node hears; never transmits")
+    p.add_argument("--channel", help="the channel to decode (default: the net channel)")
+    p.set_defaults(func=listen)
+    p = sub.add_parser("install-service", help="run the station at boot (Linux, systemd)")
+    p.add_argument("--user", help="the account the station runs as (default: you)")
+    p.add_argument("--print", action="store_true", help="only print the systemd unit")
+    p.set_defaults(func=install_service)
+    sub.add_parser("update", help="upgrade MeshCoreNet and restart the service").set_defaults(func=update)
+
     sim = sub.add_parser("simulate", help="run a net with no radio and no website, and print what would happen")
     sim.add_argument("scenario", nargs="?", default="net1", choices=sorted(SCENARIOS),
                      help="net1: net #1 as v0.2 would run it (default); drill: a commanded drill")
@@ -48,5 +586,6 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--out", metavar="FILE", help="write the events as contract v1 POST /events batches (JSON)")
     sim.add_argument("--quiet", action="store_true", help="no transcript")
     sim.set_defaults(func=simulate)
+
     args = parser.parse_args(argv)
     return args.func(args)
