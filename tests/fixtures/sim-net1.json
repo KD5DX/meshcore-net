@@ -1,0 +1,529 @@
+{
+  "_": [
+    "meshcorenet simulate net1: simulated, not recorded (see meshcore_net/sim.py)."
+  ],
+  "station": "kd5dx-test",
+  "batches": [
+    {
+      "schema": 1,
+      "station": "kd5dx-test",
+      "events": [
+        {
+          "seq": 1,
+          "type": "node.seen",
+          "at": 1795483080000,
+          "data": {
+            "key": "a5f0eeffc634",
+            "name": "KJ5HST Repeater",
+            "type": "repeater",
+            "lat": 29.505,
+            "lon": -98.915,
+            "advert_at": 1795483080000
+          }
+        },
+        {
+          "seq": 2,
+          "type": "node.seen",
+          "at": 1795483100000,
+          "data": {
+            "key": "b712c4d5adba",
+            "name": "Big Dog Repeater",
+            "type": "repeater",
+            "lat": 29.355,
+            "lon": -99.017,
+            "advert_at": 1795483100000
+          }
+        },
+        {
+          "seq": 3,
+          "type": "node.seen",
+          "at": 1795483120000,
+          "data": {
+            "key": "c71e8163c2cb",
+            "name": "Cedar Hill",
+            "type": "repeater",
+            "lat": 29.353,
+            "lon": -98.993,
+            "advert_at": 1795483120000
+          }
+        },
+        {
+          "seq": 4,
+          "type": "node.seen",
+          "at": 1795483140000,
+          "data": {
+            "key": "c79b55c4a556",
+            "name": "Mirage",
+            "type": "repeater",
+            "lat": 29.95,
+            "lon": -98.62,
+            "advert_at": 1795483140000
+          }
+        },
+        {
+          "seq": 5,
+          "type": "node.seen",
+          "at": 1795483160000,
+          "data": {
+            "key": "3a4471c89bf1",
+            "name": "Castroville Airport Rep",
+            "type": "repeater",
+            "lat": 29.34,
+            "lon": -98.844,
+            "advert_at": 1795483160000
+          }
+        },
+        {
+          "seq": 6,
+          "type": "node.seen",
+          "at": 1795483180000,
+          "data": {
+            "key": "5e80510aa23d",
+            "name": "KJ5NZT_RPTR1",
+            "type": "repeater",
+            "lat": 29.4,
+            "lon": -98.79,
+            "advert_at": 1795483180000
+          }
+        },
+        {
+          "seq": 7,
+          "type": "node.seen",
+          "at": 1795483200000,
+          "data": {
+            "key": "d3a73ffa707a",
+            "name": "Dunlay3",
+            "type": "repeater",
+            "lat": 29.362,
+            "lon": -99.005,
+            "advert_at": 1795483200000
+          }
+        },
+        {
+          "seq": 8,
+          "type": "node.seen",
+          "at": 1795483220000,
+          "data": {
+            "key": "e1c2602cedc5",
+            "name": "StoneHill_Repeater",
+            "type": "repeater",
+            "lat": 29.375,
+            "lon": -98.76,
+            "advert_at": 1795483220000
+          }
+        },
+        {
+          "seq": 9,
+          "type": "node.seen",
+          "at": 1795483240000,
+          "data": {
+            "key": "4c092bc0db6a",
+            "name": "Lytle",
+            "type": "repeater",
+            "lat": 29.208,
+            "lon": -98.735,
+            "advert_at": 1795483240000
+          }
+        },
+        {
+          "seq": 10,
+          "type": "net.opened",
+          "at": 1795483800000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "kind": "scheduled",
+            "title": "MCARC Mesh Net",
+            "channel": "#mcarc",
+            "opens_at": 1795483800000,
+            "closes_at": 1795487400000,
+            "net_slug": "mesh-net",
+            "date": "2026-11-23"
+          }
+        },
+        {
+          "seq": 11,
+          "type": "net.message",
+          "at": 1795483800000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "98b03e7fb34abb63",
+            "sender": "KD5DX NetBot",
+            "text": "MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: CALL NAME CITY #MCARCNET (or QNI). No license needed. mcarc.org/nets/mesh",
+            "kind": "bot",
+            "station": "KD5DX",
+            "grid": null,
+            "loc": null,
+            "hops": 0,
+            "snr": null
+          }
+        },
+        {
+          "seq": 12,
+          "type": "net.message",
+          "at": 1795485012000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "88929a54872b9dff",
+            "sender": "AI5KC",
+            "text": "AI5KC James EL09oj #MCARCNET",
+            "kind": "checkin",
+            "station": "AI5KC",
+            "grid": "EL09oj",
+            "loc": {
+              "lat": 29.4,
+              "lon": -98.79,
+              "src": "grid"
+            },
+            "hops": 6,
+            "snr": 13.8
+          }
+        },
+        {
+          "seq": 13,
+          "type": "net.reception",
+          "at": 1795485012000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "88929a54872b9dff",
+            "observer": "kd5dx-test",
+            "hash_size": 2,
+            "path": [
+              "1d56",
+              "5e80",
+              "e1c2",
+              "4c09",
+              "b712",
+              "a5f0"
+            ],
+            "via": [
+              {
+                "hash": "1d56",
+                "name": null,
+                "lat": null,
+                "lon": null,
+                "ambiguous": false
+              },
+              {
+                "hash": "5e80",
+                "name": "KJ5NZT_RPTR1",
+                "lat": 29.4,
+                "lon": -98.79,
+                "ambiguous": false
+              },
+              {
+                "hash": "e1c2",
+                "name": "StoneHill_Repeater",
+                "lat": 29.375,
+                "lon": -98.76,
+                "ambiguous": false
+              },
+              {
+                "hash": "4c09",
+                "name": "Lytle",
+                "lat": 29.208,
+                "lon": -98.735,
+                "ambiguous": false
+              },
+              {
+                "hash": "b712",
+                "name": "Big Dog Repeater",
+                "lat": 29.355,
+                "lon": -99.017,
+                "ambiguous": false
+              },
+              {
+                "hash": "a5f0",
+                "name": "KJ5HST Repeater",
+                "lat": 29.505,
+                "lon": -98.915,
+                "ambiguous": false
+              }
+            ],
+            "snr": 13.8,
+            "rssi": -63
+          }
+        },
+        {
+          "seq": 14,
+          "type": "net.message",
+          "at": 1795485040000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "39a4d6ed527c5d91",
+            "sender": "GED-1",
+            "text": "QNI GN All",
+            "kind": "checkin",
+            "station": "GED-1",
+            "grid": null,
+            "loc": null,
+            "hops": 2,
+            "snr": 13.0
+          }
+        },
+        {
+          "seq": 15,
+          "type": "net.reception",
+          "at": 1795485040000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "39a4d6ed527c5d91",
+            "observer": "kd5dx-test",
+            "hash_size": 1,
+            "path": [
+              "b7",
+              "a5"
+            ],
+            "via": [
+              {
+                "hash": "b7",
+                "name": "Big Dog Repeater",
+                "lat": 29.355,
+                "lon": -99.017,
+                "ambiguous": false
+              },
+              {
+                "hash": "a5",
+                "name": "KJ5HST Repeater",
+                "lat": 29.505,
+                "lon": -98.915,
+                "ambiguous": false
+              }
+            ],
+            "snr": 13.0,
+            "rssi": -66
+          }
+        },
+        {
+          "seq": 16,
+          "type": "net.message",
+          "at": 1795485065000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "4479df9c44ccde64",
+            "sender": "KJ5NZT_COMP1",
+            "text": "Brian EL09oj #MCARCNET",
+            "kind": "checkin",
+            "station": "KJ5NZT",
+            "grid": "EL09oj",
+            "loc": {
+              "lat": 29.4,
+              "lon": -98.79,
+              "src": "grid"
+            },
+            "hops": 2,
+            "snr": 12.5
+          }
+        },
+        {
+          "seq": 17,
+          "type": "net.reception",
+          "at": 1795485065000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "4479df9c44ccde64",
+            "observer": "kd5dx-test",
+            "hash_size": 1,
+            "path": [
+              "5e",
+              "d3"
+            ],
+            "via": [
+              {
+                "hash": "5e",
+                "name": "KJ5NZT_RPTR1",
+                "lat": 29.4,
+                "lon": -98.79,
+                "ambiguous": false
+              },
+              {
+                "hash": "d3",
+                "name": "Dunlay3",
+                "lat": 29.362,
+                "lon": -99.005,
+                "ambiguous": false
+              }
+            ],
+            "snr": 12.5,
+            "rssi": -67
+          }
+        },
+        {
+          "seq": 18,
+          "type": "net.reception",
+          "at": 1795485065200,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "4479df9c44ccde64",
+            "observer": "kd5dx-test",
+            "hash_size": 1,
+            "path": [
+              "5e",
+              "3a",
+              "c7",
+              "a5"
+            ],
+            "via": [
+              {
+                "hash": "5e",
+                "name": "KJ5NZT_RPTR1",
+                "lat": 29.4,
+                "lon": -98.79,
+                "ambiguous": false
+              },
+              {
+                "hash": "3a",
+                "name": "Castroville Airport Rep",
+                "lat": 29.34,
+                "lon": -98.844,
+                "ambiguous": false
+              },
+              {
+                "hash": "c7",
+                "name": "Cedar Hill",
+                "lat": 29.353,
+                "lon": -98.993,
+                "ambiguous": true
+              },
+              {
+                "hash": "a5",
+                "name": "KJ5HST Repeater",
+                "lat": 29.505,
+                "lon": -98.915,
+                "ambiguous": false
+              }
+            ],
+            "snr": 6.25,
+            "rssi": -86
+          }
+        },
+        {
+          "seq": 19,
+          "type": "net.message",
+          "at": 1795485100000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "d5ed421796f41f1d",
+            "sender": "AI5KC",
+            "text": "GN, George.",
+            "kind": "comment",
+            "station": "AI5KC",
+            "grid": null,
+            "loc": null,
+            "hops": 6,
+            "snr": 13.5
+          }
+        },
+        {
+          "seq": 20,
+          "type": "net.reception",
+          "at": 1795485100000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "d5ed421796f41f1d",
+            "observer": "kd5dx-test",
+            "hash_size": 2,
+            "path": [
+              "1d56",
+              "5e80",
+              "e1c2",
+              "4c09",
+              "b712",
+              "a5f0"
+            ],
+            "via": [
+              {
+                "hash": "1d56",
+                "name": null,
+                "lat": null,
+                "lon": null,
+                "ambiguous": false
+              },
+              {
+                "hash": "5e80",
+                "name": "KJ5NZT_RPTR1",
+                "lat": 29.4,
+                "lon": -98.79,
+                "ambiguous": false
+              },
+              {
+                "hash": "e1c2",
+                "name": "StoneHill_Repeater",
+                "lat": 29.375,
+                "lon": -98.76,
+                "ambiguous": false
+              },
+              {
+                "hash": "4c09",
+                "name": "Lytle",
+                "lat": 29.208,
+                "lon": -98.735,
+                "ambiguous": false
+              },
+              {
+                "hash": "b712",
+                "name": "Big Dog Repeater",
+                "lat": 29.355,
+                "lon": -99.017,
+                "ambiguous": false
+              },
+              {
+                "hash": "a5f0",
+                "name": "KJ5HST Repeater",
+                "lat": 29.505,
+                "lon": -98.915,
+                "ambiguous": false
+              }
+            ],
+            "snr": 13.5,
+            "rssi": -64
+          }
+        },
+        {
+          "seq": 21,
+          "type": "net.message",
+          "at": 1795485600000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "84ffdda40a9375de",
+            "sender": "KD5DX NetBot",
+            "text": "MCARC Mesh Net roll call: 30 min left, 3 in. Check in with #MCARCNET or QNI. New: AI5KC GED-1 KJ5NZT",
+            "kind": "bot",
+            "station": "KD5DX",
+            "grid": null,
+            "loc": null,
+            "hops": 0,
+            "snr": null
+          }
+        },
+        {
+          "seq": 22,
+          "type": "net.message",
+          "at": 1795487400000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "msg": "468151e9308b68be",
+            "sender": "KD5DX NetBot",
+            "text": "MCARC Mesh Net roll call CLOSED. 3 checked in: AI5KC GED-1 KJ5NZT. 73! mcarc.org/nets/mesh",
+            "kind": "bot",
+            "station": "KD5DX",
+            "grid": null,
+            "loc": null,
+            "hops": 0,
+            "snr": null
+          }
+        },
+        {
+          "seq": 23,
+          "type": "net.closed",
+          "at": 1795487400000,
+          "data": {
+            "net": "kd5dx-test:1795483800000",
+            "status": "closed",
+            "closed_at": 1795487400000,
+            "checkins": 3
+          }
+        }
+      ]
+    }
+  ]
+}
