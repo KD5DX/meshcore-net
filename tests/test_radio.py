@@ -1,0 +1,337 @@
+"""The radio adapter.
+
+The converters are fed firmware frames through the meshcore library's own reader, so the
+payloads are the ones the library really produces: a channel packet encrypted with the
+channel key as the firmware does it, decrypted by the library from the raw-packet log, and
+matched to its message. The connection loop runs against a pretend node: it reconnects
+after a drop, adds a missing hashtag channel, and notices a node that stopped answering."""
+
+import asyncio
+import hashlib
+import hmac
+
+import pytest
+from Crypto.Cipher import AES
+from meshcore import EventType
+from meshcore.events import Event
+from meshcore.reader import MessageReader
+
+from meshcore_net import radio as radio_mod
+from meshcore_net.checkin import message_id
+from meshcore_net.engine import Advert, ChannelMessage, DirectMessage, Emit, Engine, Heard, Send, Tick
+from meshcore_net.netconfig import NetConfig, example_json
+from meshcore_net.radio import (Radio, RadioSettings, advert, channel_message, contact_advert, direct_message, heard,
+                                split_path)
+
+CHANNEL = "#mcarc-test"
+SECRET = hashlib.sha256(CHANNEL.encode()).digest()[:16]
+BOT = "KD5DX NetBot"
+TS = 1_796_693_460  # seconds
+
+
+class Collect:
+    def __init__(self):
+        self.events: list[Event] = []
+
+    async def dispatch(self, event):
+        self.events.append(event)
+
+
+def read(*frames: bytes) -> list[Event]:
+    """Feed frames to the library's reader, with the net channel loaded in slot 1."""
+    async def go():
+        c = Collect()
+        reader = MessageReader(c)
+        reader.decrypt_channels = True
+        await reader.handle_rx(bytearray(b"\x12\x01" + CHANNEL.encode().ljust(32, b"\0") + SECRET))  # CHANNEL_INFO
+        for f in frames:
+            await reader.handle_rx(bytearray(f))
+        return [e for e in c.events if e.type != EventType.CHANNEL_INFO]
+    return asyncio.run(go())
+
+
+def channel_packet(text: str, ts: int = TS, path: bytes = b"", hash_size: int = 1, secret: bytes = SECRET) -> bytes:
+    """A flooded channel message as it travels: AES-128-ECB with the channel key, a 2-byte
+    HMAC, the channel hash, and the path the repeaters wrote."""
+    plain = ts.to_bytes(4, "little") + b"\x00" + text.encode()
+    plain += b"\0" * (-len(plain) % 16)
+    crypted = AES.new(secret, AES.MODE_ECB).encrypt(plain)
+    mac = hmac.new(secret, crypted, hashlib.sha256).digest()[:2]
+    hops = len(path) // hash_size
+    return bytes([0x15, ((hash_size - 1) << 6) | hops]) + path + hashlib.sha256(secret).digest()[:1] + mac + crypted
+
+
+def log_frame(packet: bytes, snr: float = 6.5, rssi: int = -97) -> bytes:
+    return bytes([0x88, int(snr * 4) & 0xFF, rssi & 0xFF]) + packet
+
+
+def advert_packet(key: bytes, name: str, kind: int, lat: float | None = None, lon: float | None = None,
+                  ts: int = TS) -> bytes:
+    flags = kind | 0x80 | (0x10 if lat is not None else 0)
+    body = key + ts.to_bytes(4, "little") + b"\x11" * 64 + bytes([flags])
+    if lat is not None:
+        body += int(lat * 1e6).to_bytes(4, "little", signed=True) + int(lon * 1e6).to_bytes(4, "little", signed=True)
+    return bytes([0x11, 0x00]) + body + name.encode()
+
+
+# ---- converters, through the library's reader --------------------------------------------------
+
+def test_split_path():
+    assert split_path("a5b7c7", 1) == ("a5", "b7", "c7")
+    assert split_path("A5F0B712", 2) == ("a5f0", "b712")
+    assert split_path("", 1) == ()
+
+
+def test_a_channel_message_on_the_net_slot():
+    frame = b"\x11" + bytes([26]) + b"\0\0" + b"\x01" + bytes([2]) + b"\x00" + TS.to_bytes(4, "little") \
+        + b"KJ5HST Terrell: KJ5HST Terrell EL09 #MCARCNET"
+    (e,) = read(frame)
+    assert channel_message(e.payload, slot=1) == ChannelMessage(
+        "KJ5HST Terrell: KJ5HST Terrell EL09 #MCARCNET", TS, hops=2, snr=6.5)
+    assert channel_message(e.payload, slot=0) is None
+    assert channel_message(e.payload, slot=None) is None
+
+
+def test_a_direct_message():
+    frame = b"\x10" + b"\x18\0\0" + bytes.fromhex("a1b2c3d4e5f6") + b"\xff" + b"\x00" + TS.to_bytes(4, "little") \
+        + b"NET DRILL 10"
+    (e,) = read(frame)
+    assert direct_message(e.payload) == DirectMessage("a1b2c3d4e5f6", "NET DRILL 10")
+    signed = b"\x10" + b"\x18\0\0" + bytes.fromhex("a1b2c3d4e5f6") + b"\xff" + b"\x02" + TS.to_bytes(4, "little") \
+        + b"\0\0\0\0NET STOP"
+    (e,) = read(signed)
+    assert direct_message(e.payload) is None
+
+
+def test_a_heard_copy_is_decrypted_and_matched_to_its_message():
+    text = "AI5KC James: AI5KC James EL09oj #MCARCNET"
+    (e,) = read(log_frame(channel_packet(text, path=bytes.fromhex("1d565e80"), hash_size=2)))
+    h = heard(e.payload, CHANNEL)
+    assert h == Heard(msg=message_id(TS, text), hash_size=2, path=("1d56", "5e80"), snr=6.5, rssi=-97)
+    assert heard(e.payload, "#mcarc") is None
+
+
+def test_a_copy_heard_direct_has_an_empty_path():
+    (e,) = read(log_frame(channel_packet("GED-1: GN All QNI")))
+    assert heard(e.payload, CHANNEL).path == ()
+
+
+def test_another_channels_packet_is_not_heard():
+    other = hashlib.sha256(b"#elsewhere").digest()[:16]
+    (e,) = read(log_frame(channel_packet("X: hello", secret=other)))
+    assert heard(e.payload, CHANNEL) is None
+
+
+def test_the_stations_own_message_heard_back_links_to_the_id_it_was_published_under():
+    """The engine publishes its message under message_id(sender_ts, "Name: text"); the radio
+    sends it with that sender_ts; a repeater's copy, decrypted from the log, must give the same id."""
+    occ = {"net_slug": "mesh-net", "title": "MCARC Mesh Net", "date": "2026-12-07", "opens_at": TS * 1000,
+           "closes_at": TS * 1000 + 3_600_000, "until_local": "8:31 PM"}
+    cfg = NetConfig.parse(example_json([occ], channel=CHANNEL))
+    engine = Engine("kd5dx-test", cfg, now=TS * 1000 - 1000, node_name=BOT)
+    out = engine.handle(Tick(), TS * 1000)
+    send = next(a for a in out if isinstance(a, Send))
+    published = next(a for a in out if isinstance(a, Emit) and a.type == "net.message")
+    (e,) = read(log_frame(channel_packet(f"{BOT}: {send.text}", ts=send.sender_ts, path=b"\xa5")))
+    assert heard(e.payload, CHANNEL).msg == published.data["msg"]
+
+
+def test_adverts_from_the_log_and_from_the_contact_list():
+    key = bytes.fromhex("b712" + "00" * 30)
+    (e,) = read(log_frame(advert_packet(key, "Big Dog Repeater", 2, 29.355, -99.017)))
+    assert advert(e.payload) == Advert(key.hex(), "Big Dog Repeater", "repeater", 29.355, -99.017, TS * 1000)
+    (e,) = read(log_frame(advert_packet(key, "KJ5HST T1000", 1)))
+    assert advert(e.payload) == Advert(key.hex(), "KJ5HST T1000", "companion", None, None, TS * 1000)
+    contact = b"\x03" + key + b"\x02" + b"\x00" + b"\xff" + b"\0" * 64 + b"Lytle".ljust(32, b"\0") \
+        + TS.to_bytes(4, "little") + int(29.208e6).to_bytes(4, "little", signed=True) \
+        + int(-98.735e6).to_bytes(4, "little", signed=True) + b"\0\0\0\0"
+    (e,) = read(contact)
+    assert contact_advert(e.payload) == Advert(key.hex(), "Lytle", "repeater", 29.208, -98.735, TS * 1000)
+    assert contact_advert({"public_key": key.hex(), "type": 9}) is None
+
+
+# ---- the connection loop, against a pretend node -------------------------------------------------
+
+class FakeCommands:
+    def __init__(self, node):
+        self.node = node
+
+    async def send_device_query(self):
+        return Event(EventType.DEVICE_INFO, {"ver": "v1.14.0", "max_channels": 4})
+
+    async def set_time(self, t):
+        self.node.calls.append(("set_time", t))
+        return Event(EventType.OK, {})
+
+    async def get_channel(self, idx):
+        if idx >= len(self.node.channels):
+            return Event(EventType.ERROR, {})
+        return Event(EventType.CHANNEL_INFO, {"channel_idx": idx, "channel_name": self.node.channels[idx]})
+
+    async def set_channel(self, idx, name):
+        self.node.channels[idx] = name
+        self.node.calls.append(("set_channel", idx, name))
+        return Event(EventType.OK, {})
+
+    async def get_bat(self):
+        if self.node.silent:
+            return Event(EventType.ERROR, {"reason": "timeout"})
+        return Event(EventType.BATTERY, {"level": 4100})
+
+    async def send_chan_msg(self, slot, text, timestamp=None):
+        self.node.calls.append(("send", slot, text, timestamp))
+        return Event(EventType.OK, {})
+
+
+class FakeNode:
+    def __init__(self, channels=("Public", "", "#mcarc-test", ""), silent=False):
+        self.channels = list(channels)
+        self.silent = silent
+        self.calls: list = []
+        self.commands = FakeCommands(self)
+        self.subs: dict = {}
+        self.self_info = {"name": BOT, "public_key": "ab" * 32}
+        self.contacts = {"k": {"public_key": "c79b" + "00" * 30, "type": 2, "adv_name": "Mirage", "adv_lat": 29.95,
+                               "adv_lon": -98.62, "last_advert": TS}}
+        self.disconnected = False
+
+    def subscribe(self, kind, cb):
+        self.subs[kind] = cb
+
+    def set_decrypt_channel_logs(self, v):
+        self.calls.append(("decrypt", v))
+
+    async def ensure_contacts(self, follow=False):
+        return True
+
+    async def start_auto_message_fetching(self):
+        self.calls.append(("fetching",))
+
+    async def disconnect(self):
+        self.disconnected = True
+
+    async def drop(self):
+        await self.subs[EventType.DISCONNECTED](Event(EventType.DISCONNECTED, {"reason": "ble_disconnect"}))
+
+
+def station(nodes, channel=CHANNEL, **kw):
+    fed = []
+    r = Radio(RadioSettings(transport="ble"), fed.append, **kw)
+    r.use_channel(channel)
+    it = iter(nodes)
+
+    async def fake_open():
+        try:
+            return next(it)
+        except StopIteration:
+            raise ConnectionError("no MeshCore node found") from None
+
+    r._open = fake_open
+    return r, fed
+
+
+async def until(cond, timeout=2.0):
+    for _ in range(int(timeout / 0.01)):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition never became true")
+
+
+@pytest.fixture(autouse=True)
+def fast(monkeypatch):
+    monkeypatch.setattr(radio_mod, "RECONNECT_MIN_S", 0.01)
+    monkeypatch.setattr(radio_mod, "WATCHDOG_S", 0.05)
+
+
+def test_it_finds_the_channel_sets_the_clock_and_feeds_the_contacts():
+    async def t():
+        node = FakeNode()
+        r, fed = station([node])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert r.status.channel_slot == 2 and r.status.problem is None and r.status.firmware == "v1.14.0"
+        assert r.status.node_name == BOT and r.status.battery_mv == 4100
+        assert node.calls[0][0] == "set_time" and ("decrypt", True) in node.calls and ("fetching",) in node.calls
+        assert not any(c[0] == "set_channel" for c in node.calls)
+        assert [a.name for a in fed] == ["Mirage"]
+        assert await r.send_channel("hello", 123) and node.calls[-1] == ("send", 2, "hello", 123)
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_a_missing_hashtag_channel_is_added_to_the_first_free_slot():
+    async def t():
+        node = FakeNode(channels=["Public", "#other", "", ""])
+        r, _ = station([node])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert r.status.channel_slot == 2 and ("set_channel", 2, CHANNEL) in node.calls
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_a_missing_private_channel_is_reported_not_invented():
+    async def t():
+        node = FakeNode(channels=["Public", "", "", ""])
+        r, _ = station([node], channel="Club Private")
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert r.status.channel_slot is None and "no channel 'Club Private'" in r.status.problem
+        assert not await r.send_channel("hello", 1)
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_listening_never_adds_a_channel():
+    async def t():
+        node = FakeNode(channels=["Public", "", "", ""])
+        r, _ = station([node], add_channel=False)
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert r.status.channel_slot is None and not any(c[0] == "set_channel" for c in node.calls)
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_a_dropped_link_reconnects_and_failures_keep_retrying():
+    async def t():
+        first, second = FakeNode(), FakeNode()
+        changes = []
+        r, _ = station([first, second], on_change=lambda s: changes.append(s.connected))
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        await first.drop()
+        await until(lambda: r.mc is second and r.status.connected)
+        assert first.disconnected and changes.count(False) >= 1
+        await second.drop()  # no third node: the loop keeps trying and says why
+        await until(lambda: not r.status.connected and "no MeshCore node found" in (r.status.problem or ""))
+        assert not task.done()
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_a_node_that_stops_answering_is_dropped_and_reconnected():
+    async def t():
+        quiet, fresh = FakeNode(), FakeNode()
+        r, _ = station([quiet, fresh])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        quiet.silent = True
+        await until(lambda: r.mc is fresh and r.status.connected, timeout=3)
+        assert quiet.disconnected
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_a_new_channel_from_the_website_reconnects_to_load_it():
+    async def t():
+        first, second = FakeNode(channels=["Public", "", "#mcarc-test", "#mcarc"]), FakeNode(
+            channels=["Public", "", "#mcarc-test", "#mcarc"])
+        r, _ = station([first, second])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected and r.status.channel_slot == 2)
+        r.use_channel("#mcarc")
+        await until(lambda: r.mc is second and r.status.channel_slot == 3)
+        task.cancel()
+    asyncio.run(t())
