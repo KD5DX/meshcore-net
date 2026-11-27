@@ -2,6 +2,7 @@
 
 Surveyed 2026-11-24, after net #1. This is from public docs and project pages, not from
 reading other projects' code. Items marked *unconfirmed* need checking against the code.
+"netbot" below is MeshCoreNet's v0.1 prototype, which ran net #1; v0.2 replaced it.
 
 ## agessaman/meshcore-bot (closest match)
 

@@ -2,10 +2,12 @@
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
-behind it is [`docs/MESH_NET_DESIGN.md`](../MESH_NET_DESIGN.md) §6.9 and §7.2. This file
-is the exact rules. The examples in [`fixtures/`](fixtures/) are what the site and the
-station software both test against. This file and the fixtures move to the MeshCoreNet
-repository when it is published, and mcarc keeps a pinned copy for its tests.
+behind it is [`docs/MESH_NET_DESIGN.md`](https://github.com/KD5DX/mcarc/blob/main/docs/MESH_NET_DESIGN.md)
+§6.9 and §7.2, in the mcarc repository. This file is the exact rules. The examples in
+[`fixtures/`](fixtures/) are what the site and the station software both test against.
+The canonical copy of this file and the fixtures is in the MeshCoreNet repository
+([KD5DX/meshcore-net](https://github.com/KD5DX/meshcore-net), `docs/contract/`), and mcarc
+keeps a pinned copy in `docs/mesh/` for its tests.
 
 On mcarc.org the rules are enforced by `src/utils/mesh-contract.ts` (what may be sent),
 `mesh-auth.ts` (who sent it), `mesh-project.ts` (what it becomes in the database) and
@@ -232,7 +234,7 @@ first made.
 ⚠️ The test keys' private halves are published, so they must never be registered. mcarc's
 Keystatic reader test fails if one appears in Net Stations.
 
-## Testing on mcarc.org's own code
+## Testing on mcarc.org's own code (in the mcarc repository)
 
 - `npm test` runs the contract, the signing vectors, and the projection SQL against SQLite
   itself (`node:sqlite`): one replay of `net-1` must equal `net-1.expected.json`, and a
