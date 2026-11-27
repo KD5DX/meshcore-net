@@ -3,25 +3,30 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "meshnet-bot"
-version = "0.1.0"
-description = "Weekly MeshCore net assistant: check-in logging, mesh health reports, maps, Discord/email publishing"
+name = "meshcore-net"
+version = "0.2.0.dev0"
+description = "MeshCoreNet: runs a club's scheduled roll-call net on a MeshCore channel and reports it to the club's website"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "meshcore>=2.3.19",
     "aiohttp>=3.9",
     "tomli>=2.0; python_version < '3.11'",
+    # zoneinfo needs an IANA database; Linux and macOS ship one, Windows does not.
+    "tzdata; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
 [project.scripts]
+meshcorenet = "meshcore_net.cli:main"
+mcnet = "meshcore_net.cli:main"
+# v0.1, kept running until v0.2 has its radio and website adapters
 netbot = "netbot.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["netbot*"]
+include = ["meshcore_net*", "netbot*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
