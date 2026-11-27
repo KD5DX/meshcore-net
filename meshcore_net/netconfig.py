@@ -1,0 +1,187 @@
+"""The config the club's website sends a station (contract v1, ``GET /config``).
+
+The schedule, wording, channel, tag and operators all come from the website, so the same
+install serves any club. ``NetConfig.parse`` is strict: a config that does not parse is
+refused and the station keeps running from the copy it has, which is what the contract
+asks of a 503 too (never read a broken config as "no nets").
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+SCHEMA = 1
+KINDS = ("scheduled", "open", "drill", "emergency")
+
+
+class ConfigError(ValueError):
+    """The website's config does not have the shape contract v1 promises."""
+
+
+@dataclass(frozen=True)
+class Announcements:
+    mode: str  # "count": `count` announcements spaced across the window; "every": one each `every_minutes`
+    count: int | None
+    every_minutes: int | None
+    include_new: bool  # name the stations that checked in since the last announcement
+
+
+@dataclass(frozen=True)
+class Wording:
+    open: str
+    close: str
+    announce: str | None = None  # an emergency net has none: a person runs it
+
+
+@dataclass(frozen=True)
+class Occurrence:
+    net_slug: str
+    title: str
+    date: str
+    opens_at: int  # epoch ms, UTC: the website does the time-zone arithmetic
+    closes_at: int
+    until_local: str  # the close time for people, e.g. "8:30 PM"
+
+
+@dataclass(frozen=True)
+class NetConfig:
+    timezone: str
+    club_call: str
+    channel: str
+    checkin_tag: str
+    live_url: str
+    operators: tuple[str, ...]
+    hidden_stations: tuple[str, ...]
+    publish_messages: bool
+    announcements: Announcements
+    wording: dict[str, Wording] = field(hash=False)
+    occurrences: tuple[Occurrence, ...]
+    generated_at: int = 0
+
+    @property
+    def node_name(self) -> str:
+        """The station's node name, which MeshCore puts in front of every message it sends."""
+        return f"{self.club_call.strip() or 'KD5DX'} NetBot"
+
+    @classmethod
+    def parse(cls, obj: Any) -> NetConfig:
+        r = _Reader(obj, "config")
+        if r.get("schema", int) != SCHEMA:
+            raise ConfigError(f"config.schema: unsupported (this station speaks schema {SCHEMA})")
+        tz = r.get("timezone", str)
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError) as e:
+            raise ConfigError(f"config.timezone: unknown time zone {tz!r}") from e
+        a = _Reader(r.get("announcements", dict), "config.announcements")
+        mode = a.get("mode", str)
+        if mode not in ("count", "every"):
+            raise ConfigError("config.announcements.mode: must be count or every")
+        announcements = Announcements(
+            mode=mode,
+            count=a.get("count", int) if mode == "count" else None,
+            every_minutes=a.get("every_minutes", int) if mode == "every" else None,
+            include_new=a.get("include_new", bool),
+        )
+        w = _Reader(r.get("wording", dict), "config.wording")
+        wording = {}
+        for kind in KINDS:
+            k = _Reader(w.get(kind, dict), f"config.wording.{kind}")
+            wording[kind] = Wording(open=k.get("open", str), close=k.get("close", str),
+                                    announce=None if kind == "emergency" else k.get("announce", str))
+        occurrences = []
+        for i, raw in enumerate(r.get("occurrences", list)):
+            o = _Reader(raw, f"config.occurrences[{i}]")
+            occ = Occurrence(net_slug=o.get("net_slug", str), title=o.get("title", str), date=o.get("date", str),
+                             opens_at=o.get("opens_at", int), closes_at=o.get("closes_at", int),
+                             until_local=o.get("until_local", str))
+            if occ.closes_at <= occ.opens_at:
+                raise ConfigError(f"config.occurrences[{i}].closes_at: must be after opens_at")
+            occurrences.append(occ)
+        return cls(
+            timezone=tz,
+            club_call=r.get("club_call", str),
+            channel=r.get("channel", str),
+            checkin_tag=r.get("checkin_tag", str),
+            live_url=r.get("live_url", str),
+            operators=tuple(c.upper() for c in _strings(r.get("operators", list), "config.operators")),
+            hidden_stations=tuple(_strings(r.get("hidden_stations", list), "config.hidden_stations")),
+            publish_messages=r.get("publish_messages", bool),
+            announcements=announcements,
+            wording=wording,
+            occurrences=tuple(sorted(occurrences, key=lambda o: o.opens_at)),
+            generated_at=r.get("generated_at", int),
+        )
+
+
+class _Reader:
+    def __init__(self, obj: Any, path: str):
+        if not isinstance(obj, dict):
+            raise ConfigError(f"{path}: must be an object")
+        self.obj, self.path = obj, path
+
+    def get(self, key: str, kind: type) -> Any:
+        v = self.obj.get(key)
+        ok = isinstance(v, kind) and not (kind is int and isinstance(v, bool))
+        if not ok:
+            raise ConfigError(f"{self.path}.{key}: must be {kind.__name__}")
+        return v
+
+
+def _strings(items: list, path: str) -> list[str]:
+    if not all(isinstance(s, str) for s in items):
+        raise ConfigError(f"{path}: must be a list of strings")
+    return items
+
+
+# ---- an example, for the simulator and the tests ---------------------------------------------
+
+# mcarc.org's defaults (mcarc src/utils/mesh-net.ts, MESH_NET_DEFAULTS). In service the wording
+# comes from the website; these are here so the simulator speaks the way the club's site does.
+_ANNOUNCE = "{net} roll call: {left} min left, {count} in. Check in with {tag} or QNI. {new}"
+_CLOSE = "{net} roll call CLOSED. {count} checked in: {calls}. 73! {url}"
+EXAMPLE_WORDING = {
+    "scheduled": {
+        "open": "{net} roll call is OPEN until {until}. Check in: CALL NAME CITY {tag} (or QNI). No license needed. {url}",
+        "announce": _ANNOUNCE,
+        "close": _CLOSE,
+    },
+    "open": {
+        "open": "{net} roll call is OPEN until {until}. Check in: CALL NAME CITY {tag} (or QNI). {url}",
+        "announce": _ANNOUNCE,
+        "close": _CLOSE,
+    },
+    "drill": {
+        "open": "DRILL: {net} roll call is OPEN until {until}. This is a drill. Check in: CALL NAME CITY {tag} or QNI",
+        "announce": "DRILL roll call: {left} min left, {count} in. {new}",
+        "close": "DRILL: {net} roll call CLOSED. {count} checked in: {calls}. 73!",
+    },
+    "emergency": {
+        "open": "EMERGENCY NET open on this channel. Roll call: CALL NAME CITY {tag} or QNI + status. "
+                "Keep the channel clear for traffic.",
+        "close": "Emergency net CLOSED. {count} stations checked in. Thank you.",
+    },
+}
+
+
+def example_json(occurrences: list[dict] | None = None, **overrides: Any) -> dict:
+    """A ``GET /config`` body like mcarc.org's, with its defaults."""
+    body = {
+        "schema": SCHEMA,
+        "generated_at": 1_795_000_000_000,
+        "timezone": "America/Chicago",
+        "club_call": "KD5DX",
+        "channel": "#mcarc",
+        "checkin_tag": "#MCARCNET",
+        "live_url": "mcarc.org/nets/mesh",
+        "operators": ["KD5DX", "KJ5HST"],
+        "hidden_stations": [],
+        "publish_messages": True,
+        "announcements": {"mode": "count", "count": 1, "every_minutes": None, "include_new": True},
+        "wording": EXAMPLE_WORDING,
+        "occurrences": occurrences or [],
+    }
+    body.update(overrides)
+    return body
