@@ -305,7 +305,8 @@ class Station:
             "radio": {k: v for k, v in asdict(self.radio.status).items() if k != "changes"},
             "channel": self.engine.config.channel, "node_name": self.engine.node_name,
             "website": {"heartbeat": hb.status if hb else None, "heartbeat_reason": hb.reason if hb else None,
-                        "delivery": self.delivery.last.reason if self.delivery.last else None,
+                        "delivery": self.delivery.last.reason if self.delivery.last and self.delivery.last.status != 200
+                        else None,
                         "delivered": self.delivery.delivered},
             "outbox": {"pending": self.store.pending_count(), "set_aside": self.store.set_aside_count()},
             "net": None if not net else {k: net[k] for k in ("id", "kind", "title", "opens_at", "closes_at", "until")}
