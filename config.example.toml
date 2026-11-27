@@ -1,113 +1,18 @@
-# netbot configuration. Copy to config.toml and edit.
-# Anything you leave out uses the default shown here.
+# An example. `meshcorenet setup` writes this file as ~/.config/meshcorenet/config.toml.
+# MeshCoreNet station settings. Made by `meshcorenet setup`; edit freely, then restart the station.
+# The net itself (schedule, wording, channel, operators) comes from the club's website.
+
+station = "kd5dx-1"   # this station's id: its name in the website's Net Stations
+site = "https://mcarc.org"   # the club's website (https; plain http only for localhost, for testing)
 
 [radio]
-# serial (USB), ble, tcp (WiFi companion firmware), or sim (no radio; you type the other stations)
-transport = "serial"
-# "auto" picks the first USB serial device.
-#   macOS: /dev/cu.usbmodem*  (nRF52 / ESP32-S3)   or /dev/cu.usbserial-* / /dev/cu.SLAB_USBtoUART (Heltec V3)
-#   Linux/Raspberry Pi: /dev/ttyACM0 or /dev/ttyUSB0
-port = "auto"
-baud = 115200
-# ble_address = ""        # empty = scan. On macOS this is a UUID, not a MAC address.
-# ble_pin = "123456"
-# host = "192.168.1.50"   # for tcp
-# tcp_port = 4000
-# Slot on the BOT's node that holds the club channel. Run `netbot info` to list them.
-channel_idx = 1
+transport = "usb"   # usb, ble, tcp
+port = "auto"   # usb: the serial device, or "auto"
+address = ""   # ble: the node's name or address; empty finds the first MeshCore node
+pin = ""   # ble: the pairing PIN, if the node asks for one
+host = ""   # tcp: the node's address
+tcp_port = 5000
 
-[net]
-name = "Club Mesh Net"
-# assist: a human net control runs the net; the bot logs, ACKs check-ins in batches,
-#         and moves phases only when told (!traffic, !close).
-# auto:   the bot runs check-ins -> traffic -> close on the timers below.
-mode = "assist"
-# When armed (DM "!arm" each week), the net opens at this local time. Leave both empty to
-# open only with "!open".
-schedule_weekday = "tue"
-schedule_time = "19:30"
-schedule_grace_minutes = 10   # if the bot was down at net time, it will not open later than this
-checkin_minutes = 15
-traffic_minutes = 10          # auto mode only
-max_net_minutes = 60          # hard stop, both modes
-ack_batch_seconds = 60        # one "ACK: K1ABC W2XYZ ..." message per minute, not one per station
-tx_gap_seconds = 4            # minimum gap between the bot's transmissions
-max_msg_len = 130             # MeshCore adds your node name, so stay well under ~150
-# {net} {checkin_minutes} {traffic_minutes} are filled in. One line = one message.
-preamble = [
-  "QST {net} is OPEN. Weekly mesh test + emcomm drill. Real emergency? Send REAL WORLD and this bot goes silent.",
-  "Check in now: CALL NAME GRID (e.g. K1ABC Pat EM79ux). Add TFC if you have traffic. Check-ins open {checkin_minutes} min.",
-]
-# {net} {count} {avg_hops} {max_hops} {time}
-closing = "{net} is CLOSED. {count} stations checked in, avg {avg_hops} hops. Thanks all, 73."
-
-[control]
-# Public-key prefixes (hex, 12+ chars) of members allowed to command the bot by DM.
-# They must be contacts of the bot's node (exchange adverts). `netbot info` lists keys.
-operators = [
-  # "a1b2c3d4e5f6",
-]
-# Anyone posting one of these on the channel makes the bot stop immediately and disarm.
-# It is deliberately open to everyone: it can only make the bot quieter.
-standdown_words = ["REAL WORLD", "EMERGENCY", "MAYDAY", "BOT STOP"]
-reply_unauthorized = false
-
-[storage]
-db_path = "netbot.db"
-report_dir = "reports"        # this folder is the website: copy/sync it anywhere
-
-[map]
-# bot_lat = 39.10             # if the bot's node does not advertise its position
-# bot_lon = -94.58
-station_decimals = 2          # member locations are rounded before publishing (2 ~= 1 km)
-repeater_decimals = 3
-regular_window = 4            # "regular" = checked into at least regular_min of the last regular_window nets
-regular_min = 2
-
-[publish]
-# Where report_dir is served, so Discord and email can link to the map.
-public_url = ""               # e.g. "https://w0abc.org/meshnet"
-# Shell command run after each net's reports are written (before Discord/email), e.g.
-#   rsync -a reports/ user@host:/var/www/html/meshnet/
-#   cd site && git add -A && git commit -m "net report" && git push
-# Environment: NETBOT_NET_ID, NETBOT_REPORT_DIR, NETBOT_HTML, NETBOT_TXT
-command = ""
-# Live view for the club website (read-only). During a net, report_dir/live.json is refreshed
-# every live_interval_seconds (a heartbeat even when nothing changes) and live.html displays it.
-live = false
-live_interval_seconds = 30
-live_command = ""             # upload live.json somewhere, e.g. scp "$NETBOT_LIVE_JSON" host:/var/www/net/
-live_url = ""                 # or POST it to a web endpoint (https), e.g. an API route on the club site
-live_token_env = "NETBOT_LIVE_TOKEN"   # bearer token for live_url comes from this environment variable
-
-[discord]
-# Server Settings -> Integrations -> Webhooks -> New Webhook -> Copy URL. Treat it like a password.
-webhook_url = ""
-username = "Mesh Net Bot"
-attach_map = true             # with no public_url, attach the map page as a file instead of linking
-
-[email]
-# Plain-text report. Winlink users can be included as CALL@winlink.org; they must add
-# the sender address to their Winlink whitelist.
-enabled = false
-smtp_host = "smtp.example.org"
-smtp_port = 587               # 465 = SSL, 587 = STARTTLS
-starttls = true
-username = ""
-password_env = "NETBOT_SMTP_PASSWORD"   # the password comes from this environment variable
-sender = "meshnet@example.org"
-to = ["club-list@example.org"]
-subject = "{net} report {date}"
-
-[gui]
-# Control panel in your browser: netbot run --gui (or enabled = true). Every run prints a link
-# with a fresh access code; nothing works without it.
-enabled = false
-host = "127.0.0.1"            # "0.0.0.0" to use it from a phone on the same Wi-Fi
-port = 8765
-open_browser = true
-
-[sim]
-# Centre of the simulated mesh for `netbot run --sim` (no radio).
-center_lat = 39.10
-center_lon = -94.58
+[auth]
+key = "station.key"   # the station's private key, in this folder. Never share it
+token_env = ""   # the token method instead: the environment variable holding the token
