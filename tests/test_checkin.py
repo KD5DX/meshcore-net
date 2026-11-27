@@ -1,8 +1,10 @@
+import asyncio
+
 import pytest
+from meshcore.reader import MessageReader
 
 from meshcore_net.checkin import (callsigns, find_grid, grid_center, identify, is_checkin, location, message_id,
                                   meshcore_hash, round_position, split_sender)
-from netbot.parse import msg_hash as v01_msg_hash
 
 TAG = "#MCARCNET"
 
@@ -101,6 +103,22 @@ def test_rounding_matches_javascript():
 
 # ---- message id -------------------------------------------------------------------------
 
+def library_hash(ts: int, text: str) -> int:
+    """The hash the meshcore library gives a channel message it receives (CHANNEL_MSG_RECV_V3)."""
+    class Collect:
+        events = []
+
+        async def dispatch(self, event):
+            self.events.append(event)
+
+    c = Collect()
+    reader = MessageReader(c)
+    reader.decrypt_channels = True
+    frame = b"\x11" + b"\x18\0\0" + b"\x01" + b"\x02" + b"\x00" + ts.to_bytes(4, "little") + text.encode()
+    asyncio.run(reader.handle_rx(bytearray(frame)))
+    return c.events[-1].payload["txt_hash"]
+
+
 def test_message_id_is_stable_and_carries_meshcore_hash():
     text = "AI5KC: AI5KC James EL09oj #MCARCNET"
     mid = message_id(1795916000, text)
@@ -108,6 +126,7 @@ def test_message_id_is_stable_and_carries_meshcore_hash():
     assert mid == message_id(1795916000, text)                    # a resend collapses
     assert mid != message_id(1795916001, text)
     assert mid != message_id(1795916000, text + ".")
-    # The first 4 bytes are MeshCore's hash, the one v0.1 matched raw packets with on air.
-    assert meshcore_hash(1795916000, text) == v01_msg_hash(1795916000, text)
+    # The first 4 bytes are MeshCore's hash: the one the meshcore library computes for a
+    # received channel message and matches raw packets with (v0.1 matched 68 of 74 hops by it).
+    assert meshcore_hash(1795916000, text) == library_hash(1795916000, text)
     assert int.from_bytes(bytes.fromhex(mid[:8]), "little") == meshcore_hash(1795916000, text)
