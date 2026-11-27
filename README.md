@@ -16,6 +16,27 @@ through, so the bot's single node can read every check-in's path.
 **Project status and next steps:** [docs/plan.md](docs/plan.md). **Related projects**
 (including agessaman/meshcore-bot and other weekly mesh nets): [docs/related-work.md](docs/related-work.md).
 
+## v0.2, MeshCoreNet (in progress)
+
+v0.2 is a rewrite, in `meshcore_net/` beside this prototype's `netbot/`, which keeps working
+until v0.2 can talk to a radio and a website. It runs a scheduled roll-call net that the club's
+website sets up, and reports every check-in back to the website (contract v1:
+[docs/contract/](docs/contract/)). The design is `docs/MESH_NET_DESIGN.md` in
+[KD5DX/mcarc](https://github.com/KD5DX/mcarc).
+
+Done so far: the net logic, which is pure and needs no radio, and a simulator. Try it:
+
+```sh
+uv tool install --from . meshcore-net    # or: pip install -e .
+meshcorenet simulate             # net #1 (2026-11-23) as v0.2 would run it
+meshcorenet simulate drill       # a drill started, extended and roll-called by direct message
+meshcorenet simulate --out events.json   # the events, as the website would receive them
+```
+
+Still to come: the radio and website adapters, `setup`/`register`/`doctor`/`run`, and the
+service install. Tests: `pytest`; with `MCARC_DIR=../mcarc` they also check this station's
+events against the website's own validator.
+
 ## Screenshots
 
 From net #1, the first on-air net on the MCARC channel (2026-11-23, 3 check-ins, up to 6 hops).
