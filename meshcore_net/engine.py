@@ -143,9 +143,16 @@ class Log:
 Action = Union[Send, Reply, Silence, Emit, Log]
 
 
+QUOTES = "\"'`‘’‚‛“”„‟«»‹›"
+
+
 def parse_command(text: str) -> tuple[str | None, str | None]:
-    """``NET OPEN 30`` → ("OPEN", "30"). Anything not starting with NET is not a command."""
-    parts = (text or "").split()
+    """``NET OPEN 30`` → ("OPEN", "30"). Anything not starting with NET is not a command.
+
+    Quote marks around the whole message are dropped: an operator who copies a command
+    from instructions that quote it sends ``“NET DRILL 10”`` (a phone turns the quotes
+    curly), and treating that as chat would ignore the command without a word."""
+    parts = (text or "").strip().strip(QUOTES).split()
     if not parts or parts[0].upper() != "NET":
         return None, None
     if len(parts) == 1:

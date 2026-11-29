@@ -10,7 +10,7 @@ import pytest
 from meshcore_net.announce import channel_bytes
 from meshcore_net.contract import check_batch
 from meshcore_net.engine import (Advert, ChannelMessage, DirectMessage, Emit, Engine, Heard, Log, Reply, Send,
-                                 Silence, Tick, ConfigUpdate)
+                                 Silence, Tick, ConfigUpdate, parse_command)
 from meshcore_net.netconfig import NetConfig, example_json
 from meshcore_net.schedule import MINUTE
 
@@ -316,6 +316,33 @@ def test_drill_by_command_says_drill_every_time():
     opened = r.events("net.opened")[0].data
     assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
     assert "net_slug" not in opened
+    assert r.replies() == ["Drill net open until 7:40 PM."]
+    r.assert_valid()
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("NET DRILL 10", ("DRILL", "10")),
+    ("“NET DRILL 10”", ("DRILL", "10")),        # copied from quoted instructions, on a phone
+    ('"NET OPEN 30"', ("OPEN", "30")),
+    ("'net status'", ("STATUS", None)),
+    ("`NET CLOSE`", ("CLOSE", None)),
+    ("‘NET’", ("HELP", None)),
+    ("  “ NET EXTEND 15 ”  ", ("EXTEND", "15")),
+    ('say "NET OPEN"', (None, None)),           # quotes inside a message: still chat
+    ("“hello there”", (None, None)),
+    ("“”", (None, None)),
+    ("", (None, None)),
+])
+def test_parse_command_drops_quote_marks_around_the_message(text, expected):
+    assert parse_command(text) == expected
+
+
+def test_a_quoted_command_opens_the_net():
+    r = Run(config(occurrences=[]), now=T0)
+    operator(r)
+    r.do(DirectMessage(OP_PREFIX, "“NET DRILL 10”"), T0)
+    assert [e.data["text"] for e in r.events("command")] == ["“NET DRILL 10”"]
+    assert r.events("net.opened")[0].data["kind"] == "drill"
     assert r.replies() == ["Drill net open until 7:40 PM."]
     r.assert_valid()
 
