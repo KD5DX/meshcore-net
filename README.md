@@ -21,7 +21,9 @@ reports it to the club's website as it happens.
   3 minutes between announcements, at most 12 messages per net, nothing over MeshCore's
   160-byte limit, and no replies to check-ins on the channel.
 
-**Status:** v0.2, a prototype, not yet run on the air. The design, and why it is built this way, is
+**Status:** v0.2, a prototype, bench-tested on the air: drills commanded by direct message, with
+the website, the station and the radio each cut in the middle of a net. No scheduled net has run
+on the air yet. The design, and why it is built this way, is
 [`docs/MESH_NET_DESIGN.md`](https://github.com/KD5DX/mcarc/blob/main/docs/MESH_NET_DESIGN.md)
 in the Medina County Amateur Radio Corporation's website repository.
 
