@@ -7,7 +7,7 @@
     meshcorenet status           what the station is doing, the next net, the last events
     meshcorenet listen           receive only: print what the node hears; never transmits
     meshcorenet install-service  run the station at boot (Linux, systemd)
-    meshcorenet update           upgrade MeshCoreNet and restart the service
+    meshcorenet update           upgrade MeshCoreNet from its git checkout or GitHub; restart the service
     meshcorenet simulate         run a net with no radio and no website
 
 Everything lives in one folder: ``~/.config/meshcorenet`` unless ``--home`` or
@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import contextlib
 import getpass
+import importlib.util
 import json
 import logging
 import os
@@ -40,6 +41,11 @@ from .signing import KeyFileError, StationKey
 from .sim import DEFAULT_STATION, SCENARIOS, run as run_scenario
 from .site import Site, check_site_url
 from .store import Store
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover
+    import tomli as tomllib
 
 try:
     import fcntl
@@ -507,20 +513,120 @@ def install_service(args) -> int:
     return 0
 
 
-def update(args) -> int:
+REPO = "https://github.com/KD5DX/meshcore-net"
+REINSTALL = f"uv tool install --force git+{REPO}"
+# A uv tool receipt names where a package came from with one of these; a package taken from an
+# index by name has none of them.
+UV_SOURCE_KEYS = ("git", "directory", "path", "url", "editable")
+
+
+def install_source(package_dir: Path, prefix: Path) -> tuple[str, Path]:
+    """How the running copy of MeshCoreNet was installed, which decides how ``update`` upgrades it.
+
+    ``checkout``  it runs from a git clone (an editable install, as for development): pull it.
+    ``uv-tool``   ``uv tool install git+...``, the way INSTALL.md says: ``uv tool upgrade``
+                  fetches the same source again.
+    ``other``     anything else, which ``update`` does not guess at. MeshCoreNet is published
+                  only on GitHub, so upgrading ``meshcore-net`` by name from PyPI would install
+                  whatever somebody else had published under that name, or nothing.
+    """
+    root = package_dir.parent
+    if (root / ".git").exists() and (root / "pyproject.toml").is_file():
+        return "checkout", root
+    receipt = prefix / "uv-receipt.toml"
+    try:
+        tool = tomllib.loads(receipt.read_text(encoding="utf-8")).get("tool", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return "other", prefix
+    for req in tool.get("requirements", []):
+        if isinstance(req, dict) and req.get("name") == "meshcore-net" and any(k in req for k in UV_SOURCE_KEYS):
+            return "uv-tool", prefix
+    return "other", prefix
+
+
+def _where() -> tuple[Path, Path]:
+    """Where the running code lives, and its Python environment."""
+    return Path(__file__).resolve().parent, Path(sys.prefix)
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+
+def _pull(root: Path) -> str:
+    """Bring a checkout up to date and refresh its dependencies: "updated", "current" or "failed"."""
+    status = _git(root, "status", "--porcelain", "--untracked-files=no")
+    if status.returncode != 0:
+        print(f"meshcorenet: git cannot read {root}: {status.stderr.strip()}", file=sys.stderr)
+        return "failed"
+    if status.stdout.strip():
+        print(f"meshcorenet: {root} has changes that are not committed; commit or stash them, then update "
+              f"again:\n{status.stdout.rstrip()}", file=sys.stderr)
+        return "failed"
+    before = _git(root, "rev-parse", "HEAD").stdout.strip()
+    print(f"running: git -C {root} pull --ff-only")
+    pull = _git(root, "pull", "--ff-only")
+    if pull.returncode != 0:
+        print(f"meshcorenet: git pull failed: {(pull.stderr or pull.stdout).strip()}", file=sys.stderr)
+        return "failed"
+    after = _git(root, "rev-parse", "HEAD").stdout.strip()
+    if after == before:
+        print(f"Already up to date ({after[:7]}).")
+        return "current"
+    print(_git(root, "log", "--oneline", f"{before}..{after}").stdout.rstrip(), flush=True)
     uv = shutil.which("uv")
-    command = [uv, "tool", "upgrade", "meshcore-net"] if uv else [sys.executable, "-m", "pip", "install", "-U",
-                                                                   "meshcore-net"]
-    print("running:", " ".join(command))
-    if subprocess.run(command).returncode != 0:
+    if uv:
+        refresh = [uv, "pip", "install", "--python", sys.executable, "-e", str(root)]
+    elif importlib.util.find_spec("pip"):
+        refresh = [sys.executable, "-m", "pip", "install", "-e", str(root)]
+    else:
+        print("meshcorenet: pulled, but neither uv nor pip is here to refresh its dependencies: "
+              f"run  uv pip install --python {sys.executable} -e {root}", file=sys.stderr)
+        return "failed"
+    print("running:", " ".join(refresh), flush=True)
+    return "updated" if subprocess.run(refresh).returncode == 0 else "failed"
+
+
+def _installed_version() -> str:
+    """The version installed now, as the installer recorded it. This process still runs the one it
+    started with, and importing the code again could read bytecode cached from before the upgrade."""
+    done = subprocess.run([sys.executable, "-I", "-c",
+                           "import importlib.metadata as m; print(m.version('meshcore-net'))"],
+                          capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else "(unknown)"
+
+
+def update(args) -> int:
+    from . import service
+
+    package_dir, prefix = _where()
+    kind, place = install_source(package_dir, prefix)
+    if kind == "checkout":
+        outcome = _pull(place)
+        if outcome != "updated":
+            return 0 if outcome == "current" else 1
+    elif kind == "uv-tool":
+        uv = shutil.which("uv")
+        if not uv:
+            print("meshcorenet: this copy was installed with uv tool, but uv is not on the PATH.", file=sys.stderr)
+            return 1
+        command = [uv, "tool", "upgrade", "meshcore-net"]
+        print("running:", " ".join(command), flush=True)
+        if subprocess.run(command).returncode != 0:
+            return 1
+    else:
+        print(f"meshcorenet: this copy of MeshCoreNet ({package_dir}) was not installed from a git checkout or "
+              f"with uv tool, so update will not guess how to upgrade it. MeshCoreNet is published only on "
+              f"GitHub, not on PyPI. Reinstall it with:\n  {REINSTALL}", file=sys.stderr)
         return 1
-    if Path("/etc/systemd/system/meshcorenet.service").exists():
+    print(f"MeshCoreNet {__version__} is now {_installed_version()}.")
+    if service.UNIT_PATH.exists():
         restart = ["systemctl", "restart", "meshcorenet"]
         if os.geteuid() != 0:
             restart = ["sudo", *restart]
-        print("running:", " ".join(restart))
+        print("running:", " ".join(restart), flush=True)
         return subprocess.run(restart).returncode
-    print("Restart the station to use the new version.")
+    print("Restart the station to run the new version.")
     return 0
 
 
@@ -577,7 +683,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--user", help="the account the station runs as (default: you)")
     p.add_argument("--print", action="store_true", help="only print the systemd unit")
     p.set_defaults(func=install_service)
-    sub.add_parser("update", help="upgrade MeshCoreNet and restart the service").set_defaults(func=update)
+    sub.add_parser("update", help="upgrade MeshCoreNet from its git checkout or GitHub, and restart the service"
+                   ).set_defaults(func=update)
 
     sim = sub.add_parser("simulate", help="run a net with no radio and no website, and print what would happen")
     sim.add_argument("scenario", nargs="?", default="net1", choices=sorted(SCENARIOS),
