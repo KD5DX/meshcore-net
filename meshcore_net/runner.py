@@ -14,6 +14,9 @@ Around it run:
   a 304);
 - the **heartbeat**, every 30 seconds, outside the outbox, which also writes
   ``status.json`` for ``meshcorenet status``;
+- the **command poll**, every 10 seconds: commands officers queued on the website's
+  console, which go into the queue like a direct message (a website without the console
+  answers 404, and the station then asks only every 5 minutes);
 - **delivery** of the outbox (``site.Delivery``), woken whenever events are stored;
 - the **transmitter**, which keeps at least 2 seconds between the node's transmissions,
   holds them while the node is reconnecting (2 minutes at most: a late net message is
@@ -39,7 +42,7 @@ from dataclasses import asdict
 from typing import Any
 
 from . import __version__
-from .engine import ConfigUpdate, Emit, Engine, Health, Input, Log, Reply, Send, Silence, Tick
+from .engine import ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, Reply, Send, Silence, Tick
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
 from .radio import Radio, RadioStatus
@@ -53,10 +56,26 @@ log = logging.getLogger("meshcorenet")
 TICK_S = 1.0
 CONFIG_POLL_S = 300
 HEARTBEAT_S = 30
+COMMANDS_POLL_S = 10
+COMMANDS_BACKOFF_S = 300  # the website has no console (404): ask again in 5 minutes
 SEND_GAP_S = 2.0
 HOLD_WHILE_DOWN_S = 120
 IDLE_DELIVERY_S = 30
 FIRST_CONFIG_RETRY_S = 30
+
+
+def console_commands(body: Any) -> list[ConsoleCommand]:
+    """The commands in a ``GET /commands`` answer, oldest first. A malformed entry is
+    skipped rather than failing the rest."""
+    items = body.get("commands") if isinstance(body, dict) else None
+    out: list[ConsoleCommand] = []
+    for c in items if isinstance(items, list) else []:
+        if not isinstance(c, dict):
+            continue
+        id_, text, by = c.get("id"), c.get("text"), c.get("by")
+        if type(id_) is int and id_ >= 1 and isinstance(text, str) and isinstance(by, str):
+            out.append(ConsoleCommand(id_, text[:500], by[:20]))
+    return out
 
 
 class NodeName:
@@ -132,11 +151,13 @@ class Station:
                  radio: Radio | None = None, clock: Callable[[], float] = time.time,
                  clock_synced: Callable[[], bool] = system_clock_synced,
                  tick_s: float = TICK_S, config_poll_s: float = CONFIG_POLL_S, heartbeat_s: float = HEARTBEAT_S,
-                 send_gap_s: float = SEND_GAP_S):
+                 send_gap_s: float = SEND_GAP_S, commands_poll_s: float = COMMANDS_POLL_S,
+                 commands_backoff_s: float = COMMANDS_BACKOFF_S):
         self.cfg = cfg
         self.clock = clock
         self.clock_synced = clock_synced
         self.tick_s, self.config_poll_s, self.heartbeat_s = tick_s, config_poll_s, heartbeat_s
+        self.commands_poll_s, self.commands_backoff_s = commands_poll_s, commands_backoff_s
         self.store = store or Store(cfg.db_file)
         if site is None:
             key = None if cfg.token and not cfg.key_file.exists() else StationKey.load(cfg.key_file)
@@ -279,7 +300,7 @@ class Station:
         r = self.radio.status
         net = self.engine.net if self.engine else None
         return {"at": self.now_ms(), "uptime_s": int(self.clock() - self.started), "outbox": self.store.pending_count(),
-                "clock_synced": self.clock_synced(), "net": net["id"] if net else None,
+                "clock_synced": self.clock_synced(), "net": net["id"] if net else None, "commands": True,
                 "radio": {"connected": r.connected, "transport": r.transport, "firmware": r.firmware,
                           "battery_mv": r.battery_mv}}
 
@@ -291,6 +312,27 @@ class Station:
             self._health_changed()
             self.write_status()
             await asyncio.sleep(self.heartbeat_s)
+
+    async def _poll_commands(self) -> None:
+        """Console commands. The website hands a command out on every poll until the station's
+        ``console.command`` event reaches it; the engine runs each id once."""
+        no_console = False
+        while True:
+            a = await self.site.commands()
+            wait = self.commands_poll_s
+            if a.status == 200:
+                no_console = False
+                for cmd in console_commands(a.body):
+                    self.put(cmd)
+            elif a.status in (404, 405):
+                if not no_console:
+                    log.info("the website has no net console (%s): asking again every %d minutes", a.reason,
+                             self.commands_backoff_s // 60)
+                no_console = True
+                wait = self.commands_backoff_s
+            else:
+                log.debug("console commands: %s", a.reason)
+            await asyncio.sleep(wait)
 
     def write_status(self) -> None:
         """``status.json``, for ``meshcorenet status`` and ``doctor`` while the station runs."""
@@ -334,7 +376,7 @@ class Station:
             self.handle(ConfigUpdate(fresh), self.now_ms())
         self.write_status()
         loops = [self._consume(), self._tick(), self.radio.run(), self.tx.run(), self._deliver(), self._heartbeat(),
-                 self._poll_config()]
+                 self._poll_config(), self._poll_commands()]
         return [asyncio.create_task(c) for c in loops]
 
     async def run(self) -> None:

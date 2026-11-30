@@ -35,6 +35,15 @@ def mutated(b: int, e: int, key: str, value) -> dict:
     return body
 
 
+def console_batch(**data) -> dict:
+    """A batch holding one ``console.command``: the result of a website console command."""
+    body = batch(0)
+    fields = {"id": 7, "by": "KJ5HST", "text": "NET OPEN 30", "reply": "Open net open until 8:00 PM.", **data}
+    body["events"] = [{"seq": 1, "type": "console.command", "at": body["events"][0]["at"],
+                       "data": {k: v for k, v in fields.items() if v is not DELETE}}]
+    return body
+
+
 # (body, the problems the website reports). Each line is the website's own wording; the
 # parity test below checks that against the website's code.
 CASES = [
@@ -71,6 +80,13 @@ CASES = [
     ("command flag", mutated(1, 5, "data.accepted", "yes"), ["events[5].data.accepted: must be true or false"]),
     ("callsign too long", mutated(1, 5, "data.from_call", "X" * 21),
      ["events[5].data.from_call: must be at most 20 characters"]),
+    ("console command", console_batch(), []),
+    ("console command with an empty reply", console_batch(reply=""), []),
+    ("console command id zero", console_batch(id=0), ["events[0].data.id: must be between 1 and 9007199254740991"]),
+    ("console command id as text", console_batch(id="7"), ["events[0].data.id: must be an integer"]),
+    ("console command without who", console_batch(by=DELETE), ["events[0].data.by: is required"]),
+    ("console reply too long", console_batch(reply="x" * 1001),
+     ["events[0].data.reply: must be at most 1000 characters"]),
     ("node key too short", mutated(0, 1, "data.key", "a1b2c3d4e5"), ["events[1].data.key: must not be empty"]),
     ("node type", mutated(0, 1, "data.type", "companion"), ["events[1].data.type: must be one of repeater, room"]),
     ("close status", mutated(2, 3, "data.status", "done"),

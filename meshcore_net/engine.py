@@ -38,6 +38,7 @@ STALE_CLOSE = 5 * MINUTE  # back more than this after a net's close time: close 
 ANNOUNCE_LATENESS = MINUTE  # an announcement overdue by more than this (the station was down) is skipped
 NODE_REFRESH = 24 * 60 * MINUTE  # an unchanged repeater is published again once a day
 HANDLED_KEEP = 35 * 24 * 60 * MINUTE
+CONSOLE_KEEP = 200  # console command ids remembered, so a command the website hands out twice runs once
 
 HELP = "Cmds: NET OPEN|DRILL|EMERGENCY [min], NET EXTEND min, NET CLOSE, NET STOP, NET ROLLCALL, NET STATUS"
 REFUSED = {
@@ -81,6 +82,16 @@ class DirectMessage:
 
 
 @dataclass(frozen=True)
+class ConsoleCommand:
+    """A command an officer queued on the club's website console (``GET /commands``). The
+    website has already checked who sent it, so it runs like an operator's direct message,
+    except that the answers go back to the website instead of out on the radio."""
+    id: int  # the website's command id
+    text: str  # ``NET OPEN 30``
+    by: str  # the officer's callsign
+
+
+@dataclass(frozen=True)
 class Advert:
     key: str  # the node's public key, hex
     name: str
@@ -102,7 +113,7 @@ class Health:
     internet: str = "ok"
 
 
-Input = Union[Tick, ChannelMessage, Heard, DirectMessage, Advert, ConfigUpdate, Health]
+Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health]
 
 
 # ---- actions --------------------------------------------------------------------------------
@@ -178,11 +189,12 @@ class Engine:
         self._pending: list[Action] = []
         if state is None:
             self.s: dict[str, Any] = {"v": STATE_VERSION, "since": now, "handled": {}, "orphans": [], "pins": {},
-                                      "nodes": {}, "published": {}, "net": None}
+                                      "nodes": {}, "published": {}, "net": None, "console": []}
         else:
             if state.get("v") != STATE_VERSION:
                 raise ValueError(f"engine state version {state.get('v')!r} is not {STATE_VERSION}")
             self.s = copy.deepcopy(state)
+            self.s.setdefault("console", [])  # state saved before console commands existed
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -205,6 +217,8 @@ class Engine:
             out += self._heard(inp, now)
         elif isinstance(inp, DirectMessage):
             out += self._direct(inp, now)
+        elif isinstance(inp, ConsoleCommand):
+            out += self._console(inp, now)
         elif isinstance(inp, Advert):
             out += self._advert(inp, now)
         elif isinstance(inp, ConfigUpdate):
@@ -459,11 +473,30 @@ class Engine:
         if not decision.accepted:
             return out + [Log("warning", f"refused {dm.text!r} from {key} ({from_call}): {decision.reason}"),
                           Reply(key, REFUSED[decision.reason])]
-        return out + self._command(verb, arg, key, decision.call, now)
+        actions, replies = self._command(verb, arg, decision.call, now)
+        return out + actions + [Reply(key, text) for text in replies]
 
-    def _command(self, verb: str, arg: str | None, key: str, call: str, now: int) -> list[Action]:
+    def _console(self, cmd: ConsoleCommand, now: int) -> list[Action]:
+        """A command from the website console. The website hands a command out on every poll
+        until it hears the result, so an id seen before is skipped: each command runs once."""
+        if cmd.id in self.s["console"]:
+            return []
+        self.s["console"] = (self.s["console"] + [cmd.id])[-CONSOLE_KEEP:]
+        by = cmd.by.strip().upper()[:20] or "CONSOLE"
+        verb, arg = parse_command(cmd.text)
+        if verb is None:
+            actions, replies = [], [f"Not a command: {cmd.text[:60]!r}. {HELP}"]
+        else:
+            actions, replies = self._command(verb, arg, by, now)
+        reply = "\n".join(replies)[:1000]
+        return [Emit("console.command", now, {"id": cmd.id, "by": by, "text": cmd.text[:500], "reply": reply}),
+                Log("info", f"console {cmd.text!r} from {by}: {reply}")] + actions
+
+    def _command(self, verb: str, arg: str | None, call: str, now: int) -> tuple[list[Action], list[str]]:
+        """Run one command for an authorized operator: the actions it takes, and its answers
+        (a direct message's replies, or the website console's result)."""
         net = self.net
-        reply = lambda text: [Reply(key, text)]  # noqa: E731
+        reply = lambda text: ([], [text])  # noqa: E731
 
         if verb in ("OPEN", "DRILL", "EMERGENCY"):
             if net:
@@ -476,13 +509,13 @@ class Engine:
             kind = verb.lower()
             opened = self._open(self._new_net(schedule.net_id(self.station, now), kind, self._title(now), now,
                                               closes, now, until=until, opened_by=call), now)
-            return opened + reply(f"{kind.capitalize()} net open until {until}.")
+            return opened, [f"{kind.capitalize()} net open until {until}."]
 
         if verb in ("ROLLCALL", "ROSTER"):
             if not net:
                 return reply("No net open.")
             calls = [c["station"] for c in net["checkins"]]
-            return [Reply(key, t) for t in chunk(f"Roll call ({len(calls)}):", calls)]
+            return [], chunk(f"Roll call ({len(calls)}):", calls)
 
         if verb == "STATUS":
             health = f"Radio {self.health.radio}, internet {self.health.internet}."
@@ -502,12 +535,12 @@ class Engine:
                 return reply(f"Usage: NET EXTEND minutes (1-{MAX_MINUTES})")
             net["closes_at"] += minutes * MINUTE
             net["until"] = format_until(net["closes_at"], self.config.timezone)
-            return [Emit("net.changed", now, {"net": net["id"], "closes_at": net["closes_at"]})] + reply(
-                f"Extended: open until {net['until']}.")
+            return [Emit("net.changed", now, {"net": net["id"], "closes_at": net["closes_at"]})], [
+                f"Extended: open until {net['until']}."]
         if verb == "CLOSE":
-            return self._close(now, "closed_early") + reply("Closed.")
+            return self._close(now, "closed_early"), ["Closed."]
         if verb == "STOP":
-            return self._close(now, "stopped") + reply("Stopped. Nothing more will be sent.")
+            return self._close(now, "stopped"), ["Stopped. Nothing more will be sent."]
         return reply(HELP)
 
     def _title(self, now: int) -> str:

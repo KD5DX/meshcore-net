@@ -39,6 +39,9 @@ class FakeSite:
         self.stored: dict[int, dict] = {}
         self.heartbeats: list[dict] = []
         self.config_body = example_json([], channel="#mcarc-test")
+        self.console: list[dict] = []  # commands queued on the website's console
+        self.has_console = True
+        self.command_polls = 0
 
     async def config(self, etag=None):
         if self.down:
@@ -61,6 +64,15 @@ class FakeSite:
             return Answer(0, error="unreachable")
         self.heartbeats.append(body)
         return Answer(204)
+
+    async def commands(self):
+        if self.down:
+            return Answer(0, error="unreachable")
+        self.command_polls += 1
+        if not self.has_console:
+            return Answer(404, {"error": "not-found"})
+        done = {e["data"]["id"] for e in self.stored.values() if e["type"] == "console.command"}
+        return Answer(200, {"schema": 1, "commands": [c for c in self.console if c["id"] not in done]})
 
     async def close(self):
         pass
@@ -103,7 +115,8 @@ def local(tmp_path) -> LocalConfig:
 def make(tmp_path, clock, site=None, radio=None, store=None) -> Station:
     return Station(local(tmp_path), store=store or Store(tmp_path / "station.db"), site=site or FakeSite(),
                    radio=radio or FakeRadio(), clock=clock, clock_synced=lambda: True, tick_s=0.005,
-                   config_poll_s=0.05, heartbeat_s=0.05, send_gap_s=0)
+                   config_poll_s=0.05, heartbeat_s=0.05, send_gap_s=0, commands_poll_s=0.01,
+                   commands_backoff_s=0.5)
 
 
 async def until(cond, timeout=3.0):
@@ -285,5 +298,36 @@ def test_a_changed_config_on_the_website_reaches_the_engine_and_the_radio(tmp_pa
         site.config_body = example_json([], channel="#mcarc")
         await until(lambda: radio.channel == "#mcarc" and st.engine.config.channel == "#mcarc")
         assert json.loads(st.store.get("config"))["channel"] == "#mcarc"
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_console_command_from_the_website_opens_a_net_once_and_answers_the_website(tmp_path):
+    async def t():
+        clock, site, radio = Clock(), FakeSite(), FakeRadio()
+        st = make(tmp_path, clock, site, radio)
+        site.console = [{"id": 7, "text": "NET DRILL 10", "by": "KJ5HST", "created_at": int(T0 * 1000)},
+                        {"id": "x", "text": "NET STOP", "by": "KJ5HST"}]  # malformed: skipped
+        tasks = await st.start()
+        await until(lambda: "console.command" in site.types() and st.store.pending_count() == 0)
+        await asyncio.sleep(0.1)  # several more polls
+        assert site.types().count("console.command") == 1 and site.types().count("net.opened") == 1
+        done = next(e["data"] for e in site.stored.values() if e["type"] == "console.command")
+        assert done["id"] == 7 and done["reply"].startswith("Drill net open until")
+        assert radio.channel_sends[0][0].startswith("DRILL: ") and radio.replies == []
+        await until(lambda: site.heartbeats)
+        assert site.heartbeats[-1]["commands"] is True
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_website_without_the_console_is_asked_only_every_few_minutes(tmp_path):
+    async def t():
+        site = FakeSite()
+        site.has_console = False
+        st = make(tmp_path, Clock(), site, FakeRadio())
+        tasks = await st.start()
+        await asyncio.sleep(0.2)  # 20 polls at the normal rate; the backoff allows one
+        assert site.command_polls == 1
         await stop(tasks)
     asyncio.run(t())

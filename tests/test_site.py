@@ -10,6 +10,8 @@ from aiohttp import web
 from Crypto.Signature import eddsa
 
 from meshcore_net.contract import check_batch
+from meshcore_net.engine import ConsoleCommand
+from meshcore_net.runner import console_commands
 from meshcore_net.signing import KEY_HEADER, SIGNATURE_HEADER, TIME_HEADER, StationKey, signing_string
 from meshcore_net.site import BACKOFF_MIN_S, UNAUTHORIZED_RETRY_S, Delivery, Site, check_site_url
 from meshcore_net.store import Event, Store
@@ -38,6 +40,7 @@ class Website:
         self.registered = False
         self.heartbeats: list[dict] = []
         self.who: list[str] = []
+        self.console: list[dict] = []
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -63,6 +66,8 @@ class Website:
         if endpoint == "heartbeat":
             self.heartbeats.append(json.loads(body))
             return web.Response(status=204)
+        if endpoint == "commands":
+            return web.json_response({"schema": 1, "commands": self.console}, headers={"Cache-Control": "no-store"})
         return self.events(json.loads(body))
 
     def authenticate(self, request, body) -> str | None:
@@ -276,3 +281,21 @@ def test_the_signature_covers_the_exact_body_bytes():
         await drain(Delivery(store, site))
         assert json.loads(website.stored[1])["data"]["text"] == "NET ÉMOJI 📡"
     serve(t)
+
+
+def test_console_commands_are_fetched_with_a_signed_get():
+    async def test(site, website, store):
+        website.console = [{"id": 3, "text": "NET CLOSE", "by": "KJ5HST", "created_at": NOW}]
+        a = await site.commands()
+        assert a.status == 200 and website.who == ["key"]
+        assert console_commands(a.body) == [ConsoleCommand(3, "NET CLOSE", "KJ5HST")]
+    serve(test)
+
+
+def test_a_malformed_commands_answer_yields_no_commands():
+    assert console_commands(None) == []
+    assert console_commands({"commands": "NET OPEN"}) == []
+    assert console_commands({"commands": [{"id": True, "text": "NET OPEN", "by": "X"},
+                                          {"id": 2, "text": None, "by": "X"}, "NET STOP",
+                                          {"id": 4, "text": "NET STOP", "by": "KJ5HST"}]}) == [
+        ConsoleCommand(4, "NET STOP", "KJ5HST")]

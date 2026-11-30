@@ -31,7 +31,7 @@ NET_CLOSE_STATUSES = ("closed", "closed_early", "stopped", "missed", "skipped")
 MESSAGE_KINDS = ("checkin", "comment", "bot")
 NODE_TYPES = ("repeater", "room")
 KNOWN_EVENT_TYPES = ("net.opened", "net.changed", "net.message", "net.reception", "net.closed", "node.seen",
-                     "command", "operator.pinned")
+                     "command", "operator.pinned", "console.command")
 
 # The website's patterns, written for fullmatch, with ASCII digits (\d in Python is Unicode).
 STATION_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -305,6 +305,13 @@ def _operator_pinned(f: _Fields, station: str) -> None:
     f.text("key_fp", **KEY_FP)
 
 
+def _console_command(f: _Fields, station: str) -> None:
+    f.int("id", min=1, max=MAX_SAFE_INTEGER)
+    f.text("by", **CALL)
+    f.text("text", max=500, min=0)
+    f.text("reply", max=1000, min=0)
+
+
 READERS: dict[str, Callable[[_Fields, str], None]] = {
     "net.opened": _net_opened,
     "net.changed": _net_changed,
@@ -314,6 +321,7 @@ READERS: dict[str, Callable[[_Fields, str], None]] = {
     "node.seen": _node_seen,
     "command": _command,
     "operator.pinned": _operator_pinned,
+    "console.command": _console_command,
 }
 
 
