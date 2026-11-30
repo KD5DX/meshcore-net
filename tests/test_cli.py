@@ -5,11 +5,13 @@ advice for every refusal the contract defines, and the systemd unit waits for th
 import json
 import re
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from meshcore_net import cli
+from meshcore_net import cli, service
 from meshcore_net.localconfig import LocalConfig, LocalConfigError
 from meshcore_net.service import unit_text
 from meshcore_net.site import Answer, Site
@@ -115,3 +117,119 @@ def test_the_service_waits_for_the_network_and_the_clock_and_always_restarts(tmp
 def test_simulate_still_runs(capsys):
     assert cli.main(["simulate", "drill", "--quiet"]) == 0
     assert "all valid under contract v1" in capsys.readouterr().err
+
+
+# ---- update: from where this copy was installed, never from PyPI by name ----------------------
+
+def checkout(tmp_path):
+    root = tmp_path / "meshcore-net"
+    (root / ".git").mkdir(parents=True)
+    (root / "pyproject.toml").write_text('[project]\nname = "meshcore-net"\n')
+    return root / "meshcore_net", tmp_path / "venv"
+
+
+def uv_tool(tmp_path, requirement):
+    prefix = tmp_path / "tools" / "meshcore-net"
+    prefix.mkdir(parents=True)
+    (prefix / "uv-receipt.toml").write_text(f"[tool]\nrequirements = [{requirement}]\n")
+    return prefix / "lib/python3.11/site-packages/meshcore_net", prefix
+
+
+GITHUB = '{ name = "meshcore-net", git = "https://github.com/KD5DX/meshcore-net" }'
+
+
+def fake_runs(monkeypatch, where, *, dirty="", heads=("aaa1111", "bbb2222"), pull=0, upgrade=0, unit=None):
+    """Stands in for every command update runs, and records them."""
+    runs, heads = [], list(heads)
+
+    def run(command, **_):
+        c = [str(x) for x in command]
+        runs.append(c)
+        out, rc = "", 0
+        if c[0] == "git":
+            verb = c[3]
+            out = {"status": dirty, "rev-parse": heads.pop(0) if verb == "rev-parse" else "",
+                   "log": "bbb2222 the console\n"}.get(verb, "")
+            rc = pull if verb == "pull" else 0
+        elif "-I" in c:
+            out = "0.3.0.dev0\n"
+        elif c[1:3] == ["tool", "upgrade"]:
+            rc = upgrade
+        return subprocess.CompletedProcess(command, rc, out, "")
+
+    monkeypatch.setattr(cli, "_where", lambda: where)
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(service, "UNIT_PATH", unit or Path("/nonexistent/meshcorenet.service"))
+    return runs
+
+
+def from_an_index(runs):
+    """Any command that installs meshcore-net by name, which would come from PyPI."""
+    return [c for c in runs if "install" in c and ("meshcore-net" in c or "-U" in c)]
+
+
+def test_update_tells_how_this_copy_was_installed(tmp_path):
+    assert cli.install_source(*checkout(tmp_path / "a")) == ("checkout", tmp_path / "a" / "meshcore-net")
+    assert cli.install_source(*uv_tool(tmp_path / "b", GITHUB))[0] == "uv-tool"
+    assert cli.install_source(*uv_tool(tmp_path / "c", '{ name = "meshcore-net", directory = "/src" }'))[0] == "uv-tool"
+    # taken from an index by name: upgrading it again would ask the index, so it is not a source
+    assert cli.install_source(*uv_tool(tmp_path / "d", '{ name = "meshcore-net" }'))[0] == "other"
+    assert cli.install_source(*uv_tool(tmp_path / "e", '{ name = "meshcore-net", specifier = ">=0.2" }'))[0] == "other"
+    assert cli.install_source(*uv_tool(tmp_path / "f", 'not toml ['))[0] == "other"
+    venv = tmp_path / "g" / "venv"
+    assert cli.install_source(venv / "lib/python3.11/site-packages/meshcore_net", venv)[0] == "other"
+
+
+def test_update_pulls_a_checkout_and_reinstalls_it_from_there(tmp_path, monkeypatch, capsys):
+    package, _ = where = checkout(tmp_path)
+    runs = fake_runs(monkeypatch, where)
+    assert cli.main(["update"]) == 0
+    root = str(package.parent)
+    assert ["git", "-C", root, "pull", "--ff-only"] in runs
+    assert ["/usr/bin/uv", "pip", "install", "--python", sys.executable, "-e", root] in runs
+    assert from_an_index(runs) == []
+    out = capsys.readouterr().out
+    assert "bbb2222 the console" in out and "is now 0.3.0.dev0" in out and "Restart the station" in out
+
+
+def test_update_leaves_a_checkout_with_uncommitted_changes_alone(tmp_path, monkeypatch, capsys):
+    runs = fake_runs(monkeypatch, checkout(tmp_path), dirty=" M meshcore_net/engine.py\n")
+    assert cli.main(["update"]) == 1
+    assert not any("pull" in c or "install" in c for c in runs)
+    assert "commit or stash" in capsys.readouterr().err
+
+
+def test_update_of_a_current_checkout_or_a_failed_pull_installs_nothing(tmp_path, monkeypatch, capsys):
+    runs = fake_runs(monkeypatch, checkout(tmp_path / "a"), heads=("aaa1111", "aaa1111"))
+    assert cli.main(["update"]) == 0
+    assert "Already up to date" in capsys.readouterr().out
+    assert not any("install" in c for c in runs)
+    runs = fake_runs(monkeypatch, checkout(tmp_path / "b"), pull=1)
+    assert cli.main(["update"]) == 1
+    assert not any("install" in c for c in runs)
+
+
+def test_update_upgrades_a_uv_tool_from_its_own_source(tmp_path, monkeypatch):
+    runs = fake_runs(monkeypatch, uv_tool(tmp_path, GITHUB))
+    assert cli.main(["update"]) == 0
+    assert ["/usr/bin/uv", "tool", "upgrade", "meshcore-net"] in runs
+    assert from_an_index(runs) == []
+
+
+def test_update_will_not_guess_and_never_asks_pypi(tmp_path, monkeypatch, capsys):
+    venv = tmp_path / "venv"
+    runs = fake_runs(monkeypatch, (venv / "lib/python3.11/site-packages/meshcore_net", venv))
+    assert cli.main(["update"]) == 1
+    assert runs == []
+    err = capsys.readouterr().err
+    assert "not on PyPI" in err and cli.REINSTALL in err
+
+
+def test_update_restarts_the_service_when_there_is_one(tmp_path, monkeypatch):
+    unit = tmp_path / "meshcorenet.service"
+    unit.write_text("[Unit]\n")
+    runs = fake_runs(monkeypatch, uv_tool(tmp_path, GITHUB), unit=unit)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    assert cli.main(["update"]) == 0
+    assert runs[-1] == ["systemctl", "restart", "meshcorenet"]

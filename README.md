@@ -54,7 +54,7 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet status` | What the station is doing, the next net, the last events |
 | `meshcorenet listen` | Receive only: prints what the node hears, with paths. Never transmits |
 | `meshcorenet install-service` | Runs the station at boot (Linux, systemd) |
-| `meshcorenet update` | Upgrades MeshCoreNet and restarts the service |
+| `meshcorenet update` | Upgrades MeshCoreNet from where it came from (GitHub, or its git checkout) and restarts the service |
 | `meshcorenet simulate` | Runs a net with no radio and no website, and prints what would happen |
 
 `mcnet` is the same command, shorter.
@@ -90,6 +90,9 @@ uv venv && uv pip install -e '.[dev]'
 .venv/bin/meshcorenet simulate drill    # a drill commanded, extended and roll-called by direct message
 .venv/bin/python -m pytest              # the tests
 ```
+
+In a checkout, `meshcorenet update` pulls it (fast-forward only, and not over changes you
+have not committed) and reinstalls it in place.
 
 With a checkout of [KD5DX/mcarc](https://github.com/KD5DX/mcarc) beside this one,
 `MCARC_DIR=../mcarc pytest` also checks the station's events against the website's own

@@ -85,8 +85,11 @@ whenever it stops. A scheduled net never opens on a wrong clock.
 ```sh
 meshcorenet status                 # what it is doing, the next net, the last events
 journalctl -u meshcorenet -f       # its log
-meshcorenet update                 # upgrade and restart
+meshcorenet update                 # upgrade from GitHub and restart
 ```
+
+MeshCoreNet is published only on GitHub, not on PyPI. Install and upgrade it as above, never
+with `pip install meshcore-net`: that name on PyPI could belong to anybody.
 
 On a laptop, run `meshcorenet run` in a terminal instead (on macOS, `caffeinate -i meshcorenet
 run` keeps the Mac awake).
