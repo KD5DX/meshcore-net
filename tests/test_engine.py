@@ -9,8 +9,8 @@ import pytest
 
 from meshcore_net.announce import channel_bytes
 from meshcore_net.contract import check_batch
-from meshcore_net.engine import (Advert, ChannelMessage, DirectMessage, Emit, Engine, Heard, Log, Reply, Send,
-                                 Silence, Tick, ConfigUpdate, parse_command)
+from meshcore_net.engine import (Advert, ChannelMessage, ConsoleCommand, DirectMessage, Emit, Engine, Heard, Log,
+                                 Reply, Send, Silence, Tick, ConfigUpdate, parse_command)
 from meshcore_net.netconfig import NetConfig, example_json
 from meshcore_net.schedule import MINUTE
 
@@ -547,3 +547,59 @@ def test_state_is_plain_json_and_version_checked():
     assert json.loads(json.dumps(r.engine.state)) == r.engine.state
     with pytest.raises(ValueError):
         Engine(STATION, config(), now=T0, state=dict(r.engine.state, v=99))
+
+
+# ---- commands from the website console ------------------------------------------------------
+
+def test_a_console_command_runs_like_a_direct_message_but_answers_the_website():
+    r = Run(config(occurrences=[]), now=T0)
+    r.do(ConsoleCommand(7, "NET DRILL 10", "kj5hst"), T0)
+    opened = r.events("net.opened")[0].data
+    assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
+    assert r.sends()[0][1].startswith("DRILL: ")
+    assert r.replies() == []  # nothing goes back over the radio
+    assert [e.data for e in r.events("console.command")] == [
+        {"id": 7, "by": "KJ5HST", "text": "NET DRILL 10", "reply": "Drill net open until 7:40 PM."}]
+    assert r.events("command") == [] and r.events("operator.pinned") == []
+    r.assert_valid()
+
+
+def test_a_console_command_handed_out_twice_runs_once():
+    r = Run(config(occurrences=[]), now=T0)
+    r.do(ConsoleCommand(7, "NET OPEN 30", "KJ5HST"), T0)
+    assert r.do(ConsoleCommand(7, "NET OPEN 30", "KJ5HST"), T0 + 10_000) == []
+    r.do(ConsoleCommand(8, "NET OPEN 30", "KJ5HST"), T0 + 20_000)
+    assert [e.data["reply"] for e in r.events("console.command")] == [
+        "Open net open until 8:00 PM.", "Already open: KD5DX Mesh Net until 8:00 PM."]
+    assert len(r.events("net.opened")) == 1
+    r.assert_valid()
+
+
+def test_console_command_ids_survive_a_restart_and_older_state_still_loads():
+    r = Run(config(occurrences=[]), now=T0)
+    r.do(ConsoleCommand(7, "NET OPEN 30", "KJ5HST"), T0)
+    again = Run(config(occurrences=[]), now=T0 + MINUTE, state=r.engine.state)
+    assert [a for a in again.do(ConsoleCommand(7, "NET OPEN 30", "KJ5HST")) if not isinstance(a, Log)] == []
+    older = r.engine.state
+    del older["console"]  # saved by a station from before the console
+    Run(config(occurrences=[]), now=T0, state=older).do(ConsoleCommand(9, "NET STATUS", "KJ5HST"))
+
+
+def test_console_status_extend_rollcall_stop_and_nonsense_answer_in_the_event():
+    r = Run(config(occurrences=[]), now=T0)
+    cmd = lambda i, text: r.do(ConsoleCommand(i, text, "KJ5HST"))  # noqa: E731
+    cmd(1, "NET STATUS")
+    cmd(2, "NET OPEN 30")
+    r.say("AI5KC: QNI AI5KC", T0 + MINUTE)
+    cmd(3, "NET EXTEND 15")
+    cmd(4, "NET ROLLCALL")
+    cmd(5, "NET STOP")
+    cmd(6, "hello")
+    replies = [e.data["reply"] for e in r.events("console.command")]
+    assert replies[0] == "Idle. None scheduled. Radio ok, internet ok."
+    assert replies[1:5] == ["Open net open until 8:00 PM.", "Extended: open until 8:15 PM.", "Roll call (1): AI5KC",
+                            "Stopped. Nothing more will be sent."]
+    assert replies[5].startswith("Not a command: 'hello'. Cmds: ")
+    assert any(isinstance(a, Silence) for _, a in r.log)
+    assert r.replies() == []
+    r.assert_valid()

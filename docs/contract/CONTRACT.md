@@ -94,6 +94,7 @@ The 401 body is `{"error": "unauthorized", "reason": "<reason>"}`:
 | `GET /config` | Station | 200 config + `ETag`, or 304 | 401; 503 |
 | `POST /events` | Station | 200 `{"stored": n, "duplicates": m}` | 400, 401, 409, 413, 503 |
 | `POST /heartbeat` | Station | 204 | 400, 401, 413, 503 |
+| `GET /commands` | Station | 200 `{"schema": 1, "commands": [...]}` | 401; 503 |
 | `POST /register` | Signed by the key in the body | 202 pending, or 200 registered | 400, 401, 413, 429, 503 |
 
 Any other method gets 405. What a station does with each status:
@@ -141,8 +142,9 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
 }
 ```
 
-- `operators`: the callsigns that may command the station by direct message. Officers set
-  the list. Left blank, it is the club call and every member callsign.
+- `operators`: the callsigns that may command the station by direct message, and the
+  callsigns the website's console accepts. Officers set the list. Left blank, it is the
+  club call and every member callsign.
 - `announcements`: `count` is set only in `count` mode and `every_minutes` only in `every`
   mode. The other one is `null`.
 - `occurrences`: every ACTIVE mesh net for the next 8 weeks, sorted by `opens_at`. A net
@@ -187,6 +189,7 @@ At most **100 events** and **256 KB**. Each event is
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
 | `command` | `from_call`, `key_fp` (hex), `text` ≤ 500, `accepted` (bool), `reason?` |
 | `operator.pinned` | `call`, `key_fp` (hex) |
+| `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty) |
 
 A `net.changed` for a net the site has no row for changes no row. Send `net.opened` first.
 The outbox's order does that.
@@ -198,14 +201,43 @@ latest is kept, timed by the **site's** clock, so "station offline" never depend
 station's clock.
 
 ```json
-{ "schema": 1, "station": "kd5dx-1", "at": 1796693400000, "version": "0.2.0",
-  "uptime_s": 3600, "outbox": 0, "clock_synced": true, "net": null,
+{ "schema": 1, "station": "kd5dx-1", "at": 1796693400000, "version": "0.3.0",
+  "uptime_s": 3600, "outbox": 0, "clock_synced": true, "net": null, "commands": true,
   "radio": { "connected": true, "transport": "usb", "firmware": "v1.14.0", "battery_mv": null } }
 ```
 
 Required: `schema`, `station`, `at`, `version`, and `radio.connected`, which the
 station-offline alert reads. The rest is optional. `transport` is `usb`, `ble` or `tcp`.
-At most 8 KB.
+`commands: true` says the station polls `GET /commands`, so the website's console can say
+whether a command will be picked up. At most 8 KB.
+
+A heartbeat is answered with 204 and no body. A station counts any other status except
+401 as the website being down, so the site must never answer one with a body.
+
+### `GET /commands`
+
+Commands that officers queued for this station on the website's console. A station that
+supports them asks every 10 seconds. A site without the console answers 404, and the
+station then asks only every 5 minutes.
+
+```json
+{ "schema": 1,
+  "commands": [ { "id": 41, "text": "NET OPEN 30", "by": "KJ5HST", "created_at": 1796693400000 } ] }
+```
+
+- `text` is a command in the direct-message syntax (`NET OPEN 30`, `NET CLOSE`, …), so the
+  station runs it exactly as it would run an operator's direct message.
+- `by` is the officer's callsign. The website has already checked who sent the command
+  (a person who may edit the club's website, using a callsign on the config's
+  `operators`), so the station does not check it again. The net's `opened_by` is `by`.
+- The list holds the station's commands that have no result yet and have not expired,
+  oldest first. **A command expires 2 minutes after it was queued**, so a station that was
+  offline never runs a stale command when it returns.
+- The website hands a command out on every request until the station's
+  `console.command` event for its `id` arrives. The station runs each `id` once and
+  remembers the ids it has run.
+- The answers that a direct message would get go into the `console.command` event's
+  `reply` instead. Nothing is sent back over the radio.
 
 ### `POST /register`
 

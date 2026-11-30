@@ -132,6 +132,10 @@ class Site:
     async def events(self, events: list[dict]) -> Answer:
         return await self.call("POST", "events", {"schema": SCHEMA, "station": self.station, "events": events})
 
+    async def commands(self) -> Answer:
+        """Commands an officer queued for this station on the website's console."""
+        return await self.call("GET", "commands")
+
     async def heartbeat(self, body: dict) -> Answer:
         return await self.call("POST", "heartbeat", {"schema": SCHEMA, "station": self.station, "version": __version__,
                                                      **body})

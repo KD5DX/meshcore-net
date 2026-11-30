@@ -14,6 +14,10 @@ reports it to the club's website as it happens.
 - **Operators** command it by direct message: `NET OPEN`, `NET DRILL`, `NET EMERGENCY`
   (`[minutes]`), `NET EXTEND <min>`, `NET CLOSE`, `NET STOP`, `NET ROLLCALL`, `NET STATUS`,
   `NET HELP`. The website lists who may.
+- **Or from the club's website:** officers who can edit the website get a net console there
+  with the same commands. The station asks the website for them every 10 seconds and runs
+  each one exactly as it would a direct message; a command not picked up within 2 minutes
+  expires.
 - **It keeps going.** With the internet down it runs from its cached schedule and delivers
   everything, in order, when the connection returns. It reconnects to its node forever, and
   a restart in the middle of a net resumes it silently.
