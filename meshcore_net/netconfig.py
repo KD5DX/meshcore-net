@@ -206,17 +206,17 @@ EXAMPLE_WORDING = {
         "announce": _ANNOUNCE,
         "close": _CLOSE,
     },
-    # A drill rehearses the emergency net, marked as a drill.
+    # The drill kind is an EmCom exercise: it rehearses the emergency net.
     "drill": {
-        "open": "DRILL: EMERGENCY NET open until {until}. This is a drill. Emergency or priority traffic first. "
+        "open": "EMCOM EXERCISE open until {until}, under emergency protocols. Emergency or priority traffic first. "
                 "Check in: !net qni CALL NAME CITY STATUS.",
-        "announce": "DRILL: EMERGENCY NET until {until}. This is a drill. Priority traffic only; others stand by. "
+        "announce": "EMCOM EXERCISE until {until}, under emergency protocols. Priority traffic only; others stand by. "
                     "Check in: !net qni CALL NAME CITY STATUS.",
-        "close": "DRILL: emergency net CLOSED. {count} checked in: {calls}. This was a drill. The channel is free.",
+        "close": "EMCOM EXERCISE CLOSED. {count} checked in: {calls}. End of exercise. The channel is free.",
     },
     "emergency": {
-        "open": "EMERGENCY NET open until {until}. Emergency or priority traffic first. "
-                "Check in: !net qni CALL NAME CITY STATUS. Official traffic only.",
+        "open": "EMERGENCY NET open until {until}, under emergency protocols. Emergency or priority traffic first. "
+                "Check in: !net qni CALL NAME CITY STATUS.",
         "announce": "EMERGENCY NET until {until}. Emergency and priority traffic only; all others stand by. "
                     "Check in: !net qni CALL NAME CITY STATUS.",
         "close": "Emergency net CLOSED. {count} stations checked in. Thank you. The channel is free.",
