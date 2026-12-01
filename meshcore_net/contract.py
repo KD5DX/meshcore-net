@@ -294,7 +294,7 @@ def _node_seen(f: _Fields, station: str) -> None:
 
 def _command(f: _Fields, station: str) -> None:
     f.text("from_call", **CALL)
-    f.text("key_fp", **KEY_FP)
+    f.text("key_fp", **KEY_FP, optional=True)  # 1.3: a command on the channel has no key
     f.text("text", max=500, min=0)
     f.flag("accepted")
     f.text("reason", max=200, optional=True)
