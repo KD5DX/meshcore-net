@@ -6,30 +6,44 @@ reports it to the club's website as it happens.
 - **Scheduled nets** come from the club's website: it says when, on which channel, with what
   wording. At the start time the station opens the net on the channel, announces it, counts
   check-ins, and closes with the roll call.
-- **Check-ins** are messages carrying the net's tag (`KJ5HST Terrell Castroville #MCARCNET`)
-  or starting with `QNI`. Members need only the ordinary MeshCore app. No licence is needed
-  to take part.
+- **Check-ins** are `!net qni CALL NAME CITY` on the net channel (`!net qni KJ5HST Terrell
+  Mico`). The older forms still count: a message starting with `QNI`, or carrying the net's
+  tag. Members need only the ordinary MeshCore app. No licence is needed to take part.
 - **Paths:** the station decrypts the copies of each message its node hears, so the website
   can show which repeaters carried every check-in.
-- **Operators** command it by direct message: `NET OPEN`, `NET DRILL`, `NET EMERGENCY`
-  (`[minutes]`), `NET EXTEND <min>`, `NET CLOSE`, `NET STOP`, `NET ROLLCALL`, `NET STATUS`,
-  `NET HELP`. The website lists who may: every member, except that an emergency net, to
-  open it and to extend, close or stop it, takes a callsign on the website's emergency net
-  control list.
+- **Commands go on the net channel too**, starting with `!net`:
+  - anyone may ask: `!net help`, `!net status`, `!net rollcall`;
+  - a member runs a net: `!net open`, `!net drill` or `!net emergency` (`[minutes]`),
+    `!net extend <min>`, `!net close`, `!net stop`.
+
+  The station reads the callsign from the sender's node name, so a member's node name must
+  include their callsign. The website lists the members, and an emergency net (to open it,
+  and to extend, close or stop it) takes a callsign on its emergency net control list.
+  Anyone holding the channel's key can name a node anything, so on a private club channel
+  this is the trust the channel already has; every command reaches the website with the
+  name it came from. A direct message to the station gets only a pointer to the channel.
 - **Or from the club's website:** officers who can edit the website get a net console there
   with the same commands. The station asks the website for them every 10 seconds and runs
-  each one exactly as it would a direct message; a command not picked up within 2 minutes
-  expires.
+  each one exactly as it would a command on the channel; a command not picked up within 2
+  minutes expires.
 - **It keeps going.** With the internet down it runs from its cached schedule and delivers
   everything, in order, when the connection returns. It reconnects to its node forever, and
   a restart in the middle of a net resumes it silently.
 - **It speaks rarely:** an opening, the announcements the club sets, and a closing. At least
-  3 minutes between announcements, at most 12 messages per net, nothing over MeshCore's
-  160-byte limit, and no replies to check-ins on the channel.
+  3 minutes between announcements, at most 12 messages per net, and nothing over MeshCore's
+  160-byte limit. It answers commands on the channel (`@KJ5HST Extended: open until 8:45
+  PM.`), but a question or a refusal only once per person per command every 10 minutes, and
+  never more than 6 answers in any 10 minutes. It never answers a check-in during a net: the
+  announcements name who is new, and the website shows the roll.
+- **It never scopes its messages to a region.** Every repeater on MeshCore firmware 1.10 or
+  later that lacks a region drops what is scoped to it, without a word, so the station stays
+  unscoped, and treats a default scope saved on its node as a problem
+  ([INSTALL.md](INSTALL.md#1-the-node)).
 
-**Status:** v0.2, a prototype, bench-tested on the air: drills commanded by direct message, with
-the website, the station and the radio each cut in the middle of a net. No scheduled net has run
-on the air yet. The design, and why it is built this way, is
+**Status:** v0.4 in development, a prototype. Its first scheduled net ran on the air on
+2026-11-30, with 7 check-ins. Before that it was bench-tested on the air with drills, with the
+website, the station and the radio each cut in the middle of a net. The design, and why it is
+built this way, is
 [`docs/MESH_NET_DESIGN.md`](https://github.com/KD5DX/mcarc/blob/main/docs/MESH_NET_DESIGN.md)
 in the Medina County Amateur Radio Corporation's website repository.
 
@@ -72,7 +86,7 @@ meshcore_net/
   checkin.py     who a message is from, where they are, whether it is a check-in
   announce.py    the station's wording, within 160 bytes
   schedule.py    which net is next, and when to announce
-  auth.py        who may command the station (callsigns, keys pinned on first use)
+  auth.py        who may run a net from the channel (a member's callsign in the node name)
   paths.py       repeater hashes to repeaters
   contract.py    contract v1's rules, as the website applies them
   netconfig.py   the config the website sends
@@ -89,7 +103,7 @@ meshcore_net/
 ```sh
 uv venv && uv pip install -e '.[dev]'
 .venv/bin/meshcorenet simulate          # net #1 (2026-11-23) as v0.2 would run it
-.venv/bin/meshcorenet simulate drill    # a drill commanded, extended and roll-called by direct message
+.venv/bin/meshcorenet simulate drill    # a drill commanded on the channel, with answers and a refusal
 .venv/bin/python -m pytest              # the tests
 ```
 

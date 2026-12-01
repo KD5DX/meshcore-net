@@ -14,8 +14,22 @@ runs: a node serves one connection at a time.
    advert** so the mesh knows it.
 3. Bluetooth build only: disconnect the app from it (or turn off that phone's Bluetooth).
 
-The net channel needs no setup: if it is a `#hashtag` channel and the node lacks it, the
-station adds it to a free slot.
+**The net channel.** A `#hashtag` channel needs no setup: if the node lacks it, the station
+adds it to a free slot. A **private** channel (the MCARC net's is one) has a key of its own,
+which the club gives its members on request; mcarc.org/nets/mesh says how. Add it to the
+node in the MeshCore app, with that key, before the station takes the node over. The station
+never invents a private channel, and `meshcorenet doctor` says when the node lacks it.
+
+**No region scope.** Leave the node's default scope (region) unset. A scope saved on the node
+applies to everything it sends, and every repeater on firmware 1.10 or later that lacks that
+region drops those messages without telling anyone. The station asks at each connect and
+reports a saved scope as a problem, in `doctor`, `status` and the website's console.
+
+Region scopes were looked at on 2026-12-01. The station's library (meshcore 2.3.19) and
+companion firmware 1.15 and later support them, but a scope only works once every repeater
+around carries the region. Until the area's repeater owners agree on one, the station sends
+unscoped, which repeaters forward by default
+([MeshCore: region filtering](https://blog.meshcore.io/2026/01/20/region-filtering)).
 
 ## 2. The computer
 
@@ -76,27 +90,43 @@ Every line should be ✓. Each ✗ says what to fix. The usual ones:
 ## 6. Run it at boot (Linux)
 
 ```sh
-sudo ~/.local/bin/meshcorenet install-service --home ~/.config/meshcorenet --user "$USER"
+sudo ~/.local/bin/meshcorenet --home ~/.config/meshcorenet install-service --user "$USER"
 ```
 
 The service starts after the network is up and the clock is synchronised, and restarts
 whenever it stops. A scheduled net never opens on a wrong clock.
 
 ```sh
-meshcorenet status                 # what it is doing, the next net, the last events
-journalctl -u meshcorenet -f       # its log
-meshcorenet update                 # upgrade from GitHub and restart
+meshcorenet status                     # what it is doing, the next net, the last events
+journalctl -u meshcorenet -f           # its log
+sudo systemctl restart meshcorenet     # restart it
+sudo systemctl stop meshcorenet        # stop it (it starts again at the next boot)
+meshcorenet update                     # upgrade from GitHub and restart
 ```
 
 MeshCoreNet is published only on GitHub, not on PyPI. Install and upgrade it as above, never
 with `pip install meshcore-net`: that name on PyPI could belong to anybody.
 
-On a laptop, run `meshcorenet run` in a terminal instead. On macOS, `caffeinate -is meshcorenet
-run` keeps the Mac from sleeping while it is idle, but **not with its lid closed on battery**:
-then it sleeps anyway, waking for a few seconds every couple of minutes, and the station drops
-its radio and runs no net. Keep a Mac that runs a net on mains power with its lid open. The
-station notices when its computer slept: it logs each sleep, `meshcorenet status` and
-`doctor` show them, and the website's net console and alerts say so.
+## 7. Or run it by hand (a laptop, for testing)
+
+Without systemd, start it in the background with its log in a file. On macOS, `caffeinate -is`
+keeps the Mac awake (on Linux, leave it out):
+
+```sh
+nohup caffeinate -is meshcorenet --home ~/.config/meshcorenet run >> ~/.config/meshcorenet/station.log 2>&1 &
+meshcorenet --home ~/.config/meshcorenet status    # what it is doing
+tail -f ~/.config/meshcorenet/station.log          # its log: each line carries the date and time
+pkill -f "meshcorenet --home"                      # stop it cleanly: `status` then says it stopped
+```
+
+To restart it, stop it and run the first line again. Nothing restarts it after a crash or a
+reboot: that is what the service in section 6 is for.
+
+`caffeinate` does **not** help with the lid closed on battery: the Mac sleeps anyway, waking
+for a few seconds every couple of minutes, and the station drops its radio and runs no net.
+Keep a Mac that runs a net on mains power with its lid open. The station notices when its
+computer slept: it logs each sleep, `meshcorenet status` and `doctor` show them, and the
+website's net console and alerts say so.
 
 ## Testing against a website on your own computer
 
@@ -106,8 +136,14 @@ registered on a test website is not registered on the real one.
 
 ## Swapping hardware
 
-- **A new node:** plug it in and restart the station. The station key stays, so nothing
+- **A new node:** add the private net channel to it and leave its region scope unset
+  (section 1), then plug it in and restart the station. The station key stays, so nothing
   changes on the website. Send a flood advert from the new node.
-- **A new computer:** either copy `~/.config/meshcorenet/` across (keep `station.key`
-  private), or set up afresh and register the new key; an officer then deletes the old
-  *Net Stations* entry.
+- **A new computer:** **stop the old station first** (`sudo systemctl disable --now
+  meshcorenet`, or `pkill -f "meshcorenet --home"`). Then either copy `~/.config/meshcorenet/`
+  across (keep `station.key` private), or set up afresh and register the new key; an officer
+  then deletes the old *Net Stations* entry.
+
+**Never run two stations for one club.** Each would run every net on the air and answer
+every command, and the website would hear everything twice. Nothing prevents it: the
+station's lock only stops a second one on the same computer, in the same folder.
