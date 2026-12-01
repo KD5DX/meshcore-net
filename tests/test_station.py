@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+from meshcore_net import runner as runner_mod
 from meshcore_net import site as site_mod
 from meshcore_net.engine import Advert, ChannelMessage, DirectMessage, Reply, Send
 from meshcore_net.localconfig import LocalConfig
@@ -36,6 +37,7 @@ class FakeSite:
     def __init__(self):
         self.station = STATION
         self.down = False
+        self.raise_next = 0  # heartbeats that raise
         self.stored: dict[int, dict] = {}
         self.heartbeats: list[dict] = []
         self.config_body = example_json([], channel="#mcarc-test")
@@ -60,6 +62,9 @@ class FakeSite:
         return Answer(200, {"stored": len(events), "duplicates": 0})
 
     async def heartbeat(self, body):
+        if self.raise_next:
+            self.raise_next -= 1
+            raise RuntimeError("the heartbeat broke")
         if self.down:
             return Answer(0, error="unreachable")
         self.heartbeats.append(body)
@@ -89,6 +94,8 @@ class FakeRadio:
         self.channel_sends: list[tuple[str, int]] = []
         self.replies: list[tuple[str, str]] = []
         self.on_change = lambda s: None
+        self.raise_next = 0  # sends that raise, as a library or a vanished handle can
+        self.fail_next = 0  # sends the node refuses (send_channel returns False)
 
     def use_channel(self, name):
         self.channel = name
@@ -99,6 +106,12 @@ class FakeRadio:
         await asyncio.Event().wait()
 
     async def send_channel(self, text, sender_ts):
+        if self.raise_next:
+            self.raise_next -= 1
+            raise AttributeError("'NoneType' object has no attribute 'commands'")
+        if self.fail_next:
+            self.fail_next -= 1
+            return False
         self.channel_sends.append((text, sender_ts))
         return True
 
@@ -137,6 +150,8 @@ async def stop(tasks):
 def quick_backoff(monkeypatch):
     monkeypatch.setattr(site_mod, "BACKOFF_MIN_S", 0.01)
     monkeypatch.setattr(site_mod, "BACKOFF_MAX_S", 0.02)
+    monkeypatch.setattr(runner_mod, "RESTART_MIN_S", 0.01)
+    monkeypatch.setattr(runner_mod, "RESTART_MAX_S", 0.02)
 
 
 def drill(station: Station, minutes: int = 10) -> None:
@@ -271,6 +286,68 @@ def test_the_transmitter_holds_while_the_node_is_away_and_silence_drops_the_queu
         await until(lambda: len(radio.channel_sends) == 2)
         assert [s for s, _ in radio.channel_sends] == ["one", "four"]
         task.cancel()
+    asyncio.run(t())
+
+
+def test_a_send_that_raises_or_fails_is_logged_and_the_next_one_still_goes(caplog):
+    async def t():
+        radio = FakeRadio()
+        radio.status.connected, radio.status.problem = True, None
+        radio.raise_next, radio.fail_next = 1, 1
+        tx = Transmitter(radio, gap_s=0, hold_s=5)
+        task = asyncio.create_task(tx.run())
+        for i, text in enumerate(["raises", "refused", "goes"]):
+            tx.put(Send(text, i))
+        await until(lambda: radio.channel_sends)
+        assert radio.channel_sends == [("goes", 2)] and not task.done()
+        task.cancel()
+    with caplog.at_level("INFO", logger="meshcorenet"):
+        asyncio.run(t())
+    lines = [r.getMessage() for r in caplog.records]
+    assert "not sent on the channel (AttributeError: 'NoneType' object has no attribute 'commands'): raises" in lines
+    assert "not sent on the channel: refused (the node did not accept it)" in lines
+    assert "sent on the channel: goes" in lines
+
+
+def test_a_failing_loop_is_started_again_and_logged_and_cancelling_still_stops_it(tmp_path, caplog):
+    async def t():
+        station = make(tmp_path, Clock())
+        runs = []
+
+        async def flaky():
+            runs.append(len(runs))
+            if len(runs) < 3:
+                raise ValueError(f"failure {len(runs)}")
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(station._supervise("flaky", flaky))
+        await until(lambda: len(runs) == 3)
+        assert not task.done()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+    with caplog.at_level("ERROR", logger="meshcorenet"):
+        asyncio.run(t())
+    failed = [r for r in caplog.records if r.getMessage().startswith("the flaky loop failed")]
+    assert len(failed) == 2 and failed[0].exc_info is not None
+
+
+def test_an_error_in_the_transmitter_or_a_loop_does_not_end_the_station(tmp_path):
+    """Before, the eight loops ran under one gather: the first exception ended the process."""
+    async def t():
+        radio, site = FakeRadio(), FakeSite()
+        radio.raise_next = 1  # the drill's opening message
+        site.raise_next = 1   # and one heartbeat
+        station = make(tmp_path, Clock(), site=site, radio=radio)
+        tasks = await station.start()
+        drill(station)
+        await until(lambda: len(site.heartbeats) >= 2)
+        station.put(DirectMessage(OP_KEY[:12], "NET CLOSE"))
+        await until(lambda: radio.channel_sends)
+        first = radio.channel_sends[0][0]
+        assert first.startswith("DRILL: ") and "CLOSED" in first  # the opening raised; the closing went out
+        assert not any(task.done() for task in tasks)
+        await stop(tasks)
     asyncio.run(t())
 
 

@@ -62,6 +62,8 @@ SEND_GAP_S = 2.0
 HOLD_WHILE_DOWN_S = 120
 IDLE_DELIVERY_S = 30
 FIRST_CONFIG_RETRY_S = 30
+RESTART_MIN_S = 1.0  # a loop that failed waits this long before it runs again, doubling each time
+RESTART_MAX_S = 60.0  # ... up to this, and back to the minimum after a run this long without failing
 
 
 def console_commands(body: Any) -> list[ConsoleCommand]:
@@ -135,15 +137,23 @@ class Transmitter:
                 await asyncio.sleep(wait)
             if gen != self.generation:
                 continue
-            if isinstance(action, Send):
-                ok = await self.radio.send_channel(action.text, action.sender_ts)
-            else:
-                ok = await self.radio.send_dm(action.key, action.text)
+            where = "on the channel" if isinstance(action, Send) else f"to {action.key}"
+            try:
+                if isinstance(action, Send):
+                    ok = await self.radio.send_channel(action.text, action.sender_ts)
+                else:
+                    ok = await self.radio.send_dm(action.key, action.text)
+            except Exception as e:  # noqa: BLE001  (one send that raises must not stop the rest)
+                self._last = self.clock()
+                log.error("not sent %s (%s: %s): %s", where, type(e).__name__, e, action.text)
+                continue
             self._last = self.clock()
             if ok:
                 self.sent += 1
-                log.info("sent %s: %s", "on the channel" if isinstance(action, Send) else f"to {action.key}",
-                         action.text)
+                log.info("sent %s: %s", where, action.text)
+            else:
+                log.warning("not sent %s: %s (%s)", where, action.text,
+                            self.radio.status.problem or "the node did not accept it")
 
 
 class Station:
@@ -375,9 +385,33 @@ class Station:
             self.radio.use_channel(fresh.channel)
             self.handle(ConfigUpdate(fresh), self.now_ms())
         self.write_status()
-        loops = [self._consume(), self._tick(), self.radio.run(), self.tx.run(), self._deliver(), self._heartbeat(),
-                 self._poll_config(), self._poll_commands()]
-        return [asyncio.create_task(c) for c in loops]
+        loops = {"input": self._consume, "clock": self._tick, "radio": self.radio.run, "transmitter": self.tx.run,
+                 "delivery": self._deliver, "heartbeat": self._heartbeat, "config": self._poll_config,
+                 "commands": self._poll_commands}
+        return [asyncio.create_task(self._supervise(name, loop), name=name) for name, loop in loops.items()]
+
+    async def _supervise(self, name: str, loop: Callable[[], Any]) -> None:
+        """Run one of the station's loops for as long as the station runs. A loop that fails is
+        logged and started again after a pause, so one unexpected error never ends the station
+        (and with it the net). Cancelling still stops it."""
+        pause = RESTART_MIN_S
+        while True:
+            began = time.monotonic()
+            failure: BaseException | None = None
+            try:
+                await loop()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001  (anything at all: the point is that it cannot end the station)
+                failure = e
+            if time.monotonic() - began >= RESTART_MAX_S:
+                pause = RESTART_MIN_S  # it ran well for a long while: this is a new failure, not a loop
+            if failure is None:
+                log.error("the %s loop stopped by itself; starting it again in %g s", name, pause)
+            else:
+                log.error("the %s loop failed; starting it again in %g s", name, pause, exc_info=failure)
+            await asyncio.sleep(pause)
+            pause = min(RESTART_MAX_S, pause * 2)
 
     async def run(self) -> None:
         tasks = await self.start()
