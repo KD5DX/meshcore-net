@@ -72,7 +72,7 @@ def test_drill_exercises_the_commands_on_the_channel():
     assert answers == [
         "@AI5KC No net open. None scheduled.",
         "@W5XYZ Not authorized: your node name must include a member's callsign.",
-        "@W5XYZ Drill net open until 7:40 PM, 35 min left, 2 in. Radio ok, internet ok.",
+        "@W5XYZ EMCOM EXERCISE. Net under emergency protocols until 7:40 PM: 35 min left, 2 in. Radio ok, internet ok.",
         "@KJ5HST Extended: open until 7:45 PM.",
         "@KJ5HST Roll call (2): AI5KC GED-1",
     ]

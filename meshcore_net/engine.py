@@ -66,8 +66,19 @@ BUSY = "Busy: the station answers at most {max} requests a minute. Ask again in 
 DM_POINTER_COOLDOWN = 10 * MINUTE  # a direct message's sender is pointed to the channel at most this often
 
 CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP")  # these take a member's callsign
-HELP = ("Cmds: !net open|drill|emergency [min], extend min, close, stop, status, rollcall, help. "
+HELP = ("Cmds: !net open|exercise|emergency [min], extend min, close, stop, status, rollcall, help. "
         "Check in: !net qni CALL NAME CITY")
+# While an emergency net (or an EmCom exercise, the drill kind) is open, help and status say so
+# first, to everyone: the net runs under emergency protocols, and whoever needs help says what,
+# where and how many. The console still has the commands.
+EMERGENCY_HELP = ("EMERGENCY declared; emergency protocols in effect. Need help? Say what, where, how many. "
+                  "Check in: !net qni CALL NAME CITY STATUS")
+EXERCISE_HELP = ("EMCOM EXERCISE under emergency protocols. Need help (exercise)? Say what, where, how many. "
+                 "Check in: !net qni CALL NAME CITY STATUS")
+STATUS_OPENING = {"emergency": "EMERGENCY declared. Net under emergency protocols",
+                  "drill": "EMCOM EXERCISE. Net under emergency protocols"}
+# How a net's kind is named to people (the console's replies). The drill kind is an EmCom exercise.
+KIND_NAMES = {"scheduled": "Scheduled net", "open": "Open net", "drill": "EmCom exercise", "emergency": "Emergency net"}
 VISITOR_HELP = "This is {bot}, the club's net station. During a net, check in with: !net qni CALL NAME CITY. {url}"
 DM_POINTER = "Commands go on the {channel} channel now: send !net help there."
 NOT_EMERGENCY_CONTROL = "not-emergency-control"  # a ``command`` event's reason (contract 1.1)
@@ -216,7 +227,9 @@ def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | N
         return None, None
     if len(parts) == 1:
         return "HELP", None
-    return parts[1].upper(), parts[2] if len(parts) > 2 else None
+    verb = parts[1].upper()
+    # An EmCom exercise is the drill kind: "!net exercise" is taught, "!net drill" still works.
+    return ("DRILL" if verb == "EXERCISE" else verb), parts[2] if len(parts) > 2 else None
 
 
 def _minutes(arg: str | None, default: int | None) -> int | None:
@@ -574,7 +587,7 @@ class Engine:
             return out + self._answer(sender, who, verb, f"Roll call ({len(calls)}): {{calls}}", now,
                                       lists={"calls": calls})
         if verb not in CONTROL:  # help, or a word the station does not know
-            return out + self._answer(sender, who, "HELP", HELP if call else VISITOR_HELP, now,
+            return out + self._answer(sender, who, "HELP", self._help(call), now,
                                       values={"bot": self.node_name, "url": self.config.live_url})
         actions, replies, done = self._command(verb, arg, call, now)
         if any(isinstance(a, Send) for a in actions):
@@ -669,6 +682,15 @@ class Engine:
         nxt = schedule.next_occurrence(self.config.occurrences, now)
         return f"Next: {nxt.date} {format_until(nxt.opens_at, self.config.timezone)}." if nxt else "None scheduled."
 
+    def _help(self, call: str | None) -> str:
+        """``help``'s answer: the emergency first while an emergency net or an exercise is open."""
+        kind = self.net["kind"] if self.net else None
+        if kind == "emergency":
+            return EMERGENCY_HELP
+        if kind == "drill":
+            return EXERCISE_HELP
+        return HELP if call else VISITOR_HELP
+
     def _status(self, now: int, *, visible: bool = False) -> str:
         """``status``'s answer. On the channel (``visible``) the hidden stations are not counted,
         as in the announcements."""
@@ -678,6 +700,9 @@ class Engine:
             return f"Idle. {self._next(now)} {health}"
         left = max(0, round((net["closes_at"] - now) / MINUTE))
         count = len(self._visible(net["checkins"]) if visible else net["checkins"])
+        opening = STATUS_OPENING.get(net["kind"])
+        if opening:
+            return f"{opening} until {net['until']}: {left} min left, {count} in. {health}"
         return f"{net['kind'].capitalize()} net open until {net['until']}, {left} min left, {count} in. {health}"
 
     def _console(self, cmd: ConsoleCommand, now: int) -> list[Action]:
@@ -731,7 +756,7 @@ class Engine:
             kind = verb.lower()
             opened = self._open(self._new_net(schedule.net_id(self.station, now), kind, self._title(now), now,
                                               closes, now, until=until, opened_by=call), now)
-            return opened, [f"{kind.capitalize()} net open until {until}."], True
+            return opened, [f"{KIND_NAMES.get(kind, kind)} open until {until}."], True
 
         if verb in ("ROLLCALL", "ROSTER"):
             if not net:
