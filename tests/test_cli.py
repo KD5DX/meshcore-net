@@ -176,6 +176,35 @@ def test_doctor_fails_a_running_station_whose_radio_reports_a_problem(tmp_path, 
     assert code == 1 and "the running station reports: the node scopes every message" in out, out
 
 
+@pytest.mark.parametrize("tty, journal, has_date, has_time", [
+    (False, False, True, True),     # a file (nohup ... >> station.log): read days later
+    (True, False, False, True),     # a terminal
+    (False, True, False, False),    # the systemd journal stamps each line itself
+])
+def test_log_lines_carry_the_time_unless_the_journal_adds_it(tty, journal, has_date, has_time):
+    import logging
+    fmt, datefmt = cli.log_format(tty, journal)
+    record = logging.LogRecord("meshcorenet.radio", logging.WARNING, __file__, 1, "radio: lost", None, None)
+    record.created = 1796693405.0   # 2026-12-07 19:30:05 Central
+    line = logging.Formatter(fmt, datefmt).format(record)
+    assert line.endswith("WARNING meshcorenet.radio: radio: lost") or line.endswith("WARNING radio: lost")
+    assert bool(re.search(r"\d{4}-\d{2}-\d{2}", line)) is has_date
+    assert bool(re.search(r"\d{2}:\d{2}:\d{2}", line)) is has_time
+
+
+@pytest.mark.parametrize("argv, home", [
+    (["status", "--home", "/after"], "/after"),         # where people put it (INSTALL.md did)
+    (["--home", "/before", "status"], "/before"),
+    (["--home", "/before", "status", "--home", "/after"], "/after"),
+    (["status"], None),
+])
+def test_home_is_accepted_before_or_after_the_command(monkeypatch, argv, home):
+    seen = {}
+    monkeypatch.setattr(cli, "status", lambda args: seen.setdefault("home", args.home) and 0)
+    cli.main(argv)
+    assert seen["home"] == home
+
+
 def test_doctor_has_advice_for_every_401_reason_in_the_contract():
     table = CONTRACT.split("### 401 reasons", 1)[1].split("## Endpoints", 1)[0]
     reasons = set(re.findall(r"^\| `([a-z-]+)` \|", table, re.M))
