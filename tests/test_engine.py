@@ -551,29 +551,37 @@ def test_a_command_the_mesh_delivers_twice_runs_once():
     assert [e.data["closes_at"] for e in r.events("net.changed")] == [T0 + 45 * MINUTE, T0 + 60 * MINUTE]
 
 
-def test_a_question_is_answered_once_per_sender_per_ten_minutes():
+def test_a_question_is_answered_once_per_sender_per_minute():
     r = Run(config(occurrences=[]), now=T0)
     r.command("!net status", T0)
-    r.command("!net status", T0 + 5 * MINUTE)       # asked again: not answered
-    r.command("!net help", T0 + 6 * MINUTE)         # another question: answered
-    r.command("!net status", T0 + 6 * MINUTE, name="W5XYZ Sam")   # someone else: answered
-    r.command("!net status", T0 + 10 * MINUTE)      # ten minutes on: answered again
-    assert [(t, text.split(" ")[0]) for t, text in r.answers()] == [
-        (0, "@KJ5HST"), (6, "@KJ5HST"), (6, "@W5XYZ"), (10, "@KJ5HST")]
-    assert len(r.events("command")) == 5             # every command still reaches the website
-    assert any("asked STATUS again within 10 min" in m for m in r.logs())
+    r.command("!net status", T0 + 30_000)                          # again inside the minute: not answered
+    r.command("!net help", T0 + 40_000)                            # another question: answered
+    r.command("!net status", T0 + 40_000, name="W5XYZ Sam")        # someone else: answered
+    r.command("!net status", T0 + MINUTE)                          # a minute on: answered again
+    assert [(round(t * 60), text.split(" ")[0]) for t, text in r.answers()] == [
+        (0, "@KJ5HST"), (40, "@KJ5HST"), (40, "@W5XYZ"), (60, "@KJ5HST")]
+    assert len(r.events("command")) == 5                            # every command still reaches the website
+    assert any("asked STATUS again within a minute" in m for m in r.logs())
     r.assert_valid()
 
 
-def test_at_most_six_answers_go_out_in_any_ten_minutes():
+def test_six_answers_a_minute_then_one_busy_notice_per_rush():
     r = Run(config(occurrences=[]), now=T0)
-    for i in range(ANSWERS_MAX + 2):
+    for i in range(ANSWERS_MAX + 3):
         r.command("!net status", T0 + i * 1000, name=f"W{i}XYZ")
-    assert len(r.answers()) == ANSWERS_MAX
-    assert len(r.events("command")) == ANSWERS_MAX + 2
-    assert sum(f"{ANSWERS_MAX} answers in the last 10 min already" in m for m in r.logs()) == 2
-    r.command("!net status", T0 + 10 * MINUTE, name="W7XYZ")   # the window has moved on
-    assert len(r.answers()) == ANSWERS_MAX + 1
+    texts = [t for _, t in r.answers()]
+    assert len(texts) == ANSWERS_MAX + 1                            # six answers, then the busy notice once
+    assert texts[-1] == "@W6XYZ Busy: the station answers at most 6 requests a minute. Ask again in a minute."
+    assert len(r.events("command")) == ANSWERS_MAX + 3              # every command still reaches the website
+    assert sum("said busy once" in m for m in r.logs()) == 1
+    assert sum("the busy notice has gone" in m for m in r.logs()) == 2
+    r.command("!net status", T0 + MINUTE + 2000, name="W9XYZ")      # room again: answered
+    assert r.answers()[-1][1].startswith("@W9XYZ Idle.")
+    for i in range(ANSWERS_MAX + 1):                                # a later rush gets its own notice
+        r.command("!net status", T0 + 5 * MINUTE + i * 1000, name=f"K{i}ABC")
+    assert r.answers()[-1][1] == "@K6ABC Busy: the station answers at most 6 requests a minute. Ask again in a minute."
+    assert sum("said busy once" in m for m in r.logs()) == 2
+    assert all(len(f"{BOT}: {t}".encode()) <= 160 for _, t in r.answers())
 
 
 def test_a_command_over_the_limits_still_runs():
@@ -583,7 +591,8 @@ def test_a_command_over_the_limits_still_runs():
     r.command("!net open 30", T0 + 1000)
     r.command("!net extend 15", T0 + 2000)
     assert [e.data["closes_at"] for e in r.events("net.changed")] == [T0 + 1000 + 45 * MINUTE]
-    assert len(r.answers()) == ANSWERS_MAX                   # the extend's answer was the one skipped
+    assert r.answers()[-1][1].startswith("@KJ5HST Busy:")           # the extend's answer became the notice
+    assert len(r.answers()) == ANSWERS_MAX + 1
     assert r.sends()[0][1].startswith("KD5DX Mesh Net roll call is OPEN")   # the net's own messages are not rationed
 
 

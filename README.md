@@ -32,8 +32,9 @@ reports it to the club's website as it happens.
 - **It speaks rarely:** an opening, the announcements the club sets, and a closing. At least
   3 minutes between announcements, at most 12 messages per net, and nothing over MeshCore's
   160-byte limit. It answers commands on the channel (`@KJ5HST Extended: open until 8:45
-  PM.`), but a question or a refusal only once per person per command every 10 minutes, and
-  never more than 6 answers in any 10 minutes. It never answers a check-in during a net: the
+  PM.`), but a question or a refusal only once per person per command a minute, and never
+  more than 6 answers a minute; the request that finds them used up gets one `Busy` notice,
+  then nothing until there is room. It never answers a check-in during a net: the
   announcements name who is new, and the website shows the roll.
 - **It never scopes its messages to a region.** Every repeater on MeshCore firmware 1.10 or
   later that lacks a region drops what is scoped to it, without a word, so the station stays
