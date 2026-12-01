@@ -36,7 +36,7 @@ from .contract import STATION_ID, check_batch
 from .hostsleep import span
 from .localconfig import CONFIG_FILE, LocalConfig, LocalConfigError, default_home, render
 from .netconfig import ConfigError, NetConfig
-from .radio import TRANSPORTS, Radio, RadioSettings, find_serial_ports
+from .radio import TRANSPORTS, Radio, RadioSettings, find_serial_ports, scope_problem
 from .schedule import next_occurrence
 from .signing import KeyFileError, StationKey
 from .sim import DEFAULT_STATION, SCENARIOS, run as run_scenario
@@ -376,7 +376,7 @@ def doctor(args) -> int:
         st = read_status(cfg) or {}
         radio = st.get("radio") or {}
         age = (time.time() * 1000 - (st.get("updated_at") or 0)) / 1000
-        if radio.get("connected") and radio.get("channel_slot") is not None:
+        if radio.get("connected") and radio.get("channel_slot") is not None and not radio.get("problem"):
             say(OK, "radio", f"the running station is connected to {radio.get('node_name')!r} (firmware "
                              f"{radio.get('firmware')}), channel in slot {radio.get('channel_slot')}; "
                              f"status {age:.0f} s old")
@@ -403,6 +403,8 @@ def doctor(args) -> int:
                     fail("channel", f"the node has no channel {netcfg.channel!r}: add it in the MeshCore app")
             elif netcfg:
                 say(OK, "channel", f"{netcfg.channel} in slot {status.channel_slot}")
+            if status.scope:
+                fail("scope", scope_problem(status.scope))
             if status.node_name and "bot" not in status.node_name.lower():
                 say(WARN, "node name", f"{status.node_name!r}: community bot guidelines ask for \"bot\" in a "
                                        "station's name")

@@ -14,7 +14,7 @@ import pytest
 from meshcore_net import cli, service
 from meshcore_net.localconfig import LocalConfig, LocalConfigError
 from meshcore_net.netconfig import example_json
-from meshcore_net.radio import RadioStatus
+from meshcore_net.radio import RadioStatus, scope_problem
 from meshcore_net.service import unit_text
 from meshcore_net.site import Answer, Site
 from meshcore_net.store import Event, Store
@@ -118,15 +118,17 @@ def test_status_of_a_station_that_stopped_says_so_and_shows_its_computers_sleep(
     assert "for 2 min 05 s" in out
 
 
-def doctor(tmp_path, monkeypatch, capsys, config: dict, running_status: dict | None = None):
-    """``doctor`` against a website answering ``config``, with a radio that is fine."""
+def doctor(tmp_path, monkeypatch, capsys, config: dict, running_status: dict | None = None, **radio_status):
+    """``doctor`` against a website answering ``config``, with a radio that is fine unless
+    ``radio_status`` says otherwise."""
     setup(tmp_path)
 
     async def answer(self, etag=None):
         return Answer(200, config)
 
     async def radio(cfg, channel):
-        return RadioStatus(connected=True, node_name="KD5DX NetBot", firmware="v1.17", channel_slot=3), None
+        fine = dict(connected=True, node_name="KD5DX NetBot", firmware="v1.17", channel_slot=3)
+        return RadioStatus(**(fine | radio_status)), None
     monkeypatch.setattr(Site, "config", answer)
     monkeypatch.setattr(cli, "check_radio", radio)
     if running_status is not None:
@@ -157,6 +159,21 @@ def test_doctor_warns_when_the_running_stations_computer_slept_in_the_last_day(t
     running["host"]["last_sleep_at"] = now - 2 * 24 * 3_600_000
     code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"), running)
     assert code == 0 and "computer" not in out
+
+
+def test_doctor_fails_a_node_with_a_saved_default_scope(tmp_path, monkeypatch, capsys):
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"), scope="#sat",
+                       problem=scope_problem("#sat"))
+    assert code == 1 and "scope: the node scopes every message to the region '#sat'" in out, out
+
+
+def test_doctor_fails_a_running_station_whose_radio_reports_a_problem(tmp_path, monkeypatch, capsys):
+    import time
+    running = {"updated_at": int(time.time() * 1000), "host": {},
+               "radio": {"connected": True, "node_name": "KD5DX NetBot", "channel_slot": 3,
+                         "problem": scope_problem("#sat")}}
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"), running)
+    assert code == 1 and "the running station reports: the node scopes every message" in out, out
 
 
 def test_doctor_has_advice_for_every_401_reason_in_the_contract():

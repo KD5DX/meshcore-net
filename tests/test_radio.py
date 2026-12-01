@@ -178,6 +178,11 @@ class FakeCommands:
         self.node.calls.append(("set_channel", idx, name))
         return Event(EventType.OK, {})
 
+    async def get_default_flood_scope(self):
+        if self.node.scope is False:  # firmware too old to answer
+            return Event(EventType.ERROR, {"reason": "timeout"})
+        return Event(EventType.DEFAULT_FLOOD_SCOPE, {"scope_name": self.node.scope} if self.node.scope else {})
+
     async def get_bat(self):
         if self.node.silent:
             return Event(EventType.ERROR, {"reason": "timeout"})
@@ -193,9 +198,10 @@ class FakeCommands:
 
 
 class FakeNode:
-    def __init__(self, channels=("Public", "", "#mcarc-test", ""), silent=False):
+    def __init__(self, channels=("Public", "", "#mcarc-test", ""), silent=False, scope=None):
         self.channels = list(channels)
         self.silent = silent
+        self.scope = scope
         self.calls: list = []
         self.commands = FakeCommands(self)
         self.subs: dict = {}
@@ -298,6 +304,34 @@ def test_a_missing_private_channel_is_reported_not_invented():
         await until(lambda: r.status.connected)
         assert r.status.channel_slot is None and "no channel 'Club Private'" in r.status.problem
         assert not await r.send_channel("hello", 1)
+        task.cancel()
+    asyncio.run(t())
+
+
+@pytest.mark.parametrize("channels, missing", [(("Public", "", "#mcarc-test", ""), False),
+                                               (("Public", "", "", ""), True)])
+def test_a_default_scope_saved_on_the_node_is_a_problem(channels, missing):
+    async def t():
+        node = FakeNode(channels=channels, scope="#sat")
+        r, _ = station([node], channel="Club Private" if missing else CHANNEL)
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert r.status.scope == "#sat"
+        assert "scopes every message to the region '#sat'" in r.status.problem
+        assert ("no channel 'Club Private'" in r.status.problem) is missing     # both are said
+        assert len(r.status.problem) <= 200      # the heartbeat carries 200 characters of it
+        task.cancel()
+    asyncio.run(t())
+
+
+@pytest.mark.parametrize("scope", [None, False])  # none saved; firmware too old to say
+def test_no_saved_scope_is_no_problem(scope):
+    async def t():
+        node = FakeNode(scope=scope)
+        r, _ = station([node])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert r.status.scope is None and r.status.problem is None
         task.cancel()
     asyncio.run(t())
 

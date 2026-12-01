@@ -167,7 +167,22 @@ class RadioStatus:
     node_key: str | None = None
     channel_slot: int | None = None
     problem: str | None = None  # why it is not connected, or why the net cannot run
+    scope: str | None = None  # a default flood scope (region) saved on the node: see scope_problem
     changes: int = field(default=0, repr=False)
+
+
+def scope_problem(scope: str | None) -> str | None:
+    """What a default scope saved on the node means for the net, or None when there is none.
+
+    A node with a saved default scope (companion firmware 1.15 and later, set from the app)
+    scopes every message it floods to that region, the net's included. Every repeater on
+    firmware 1.10 or later that does not have the region drops those messages without telling
+    anyone, so the net can go unheard while the station reports each send as taken. Repeaters
+    forward unscoped messages by default, which is why the station never scopes its own."""
+    if not scope:
+        return None
+    return (f"the node scopes every message to the region {scope!r}, and repeaters without that region drop "
+            "them: clear its default scope in the MeshCore app")
 
 
 class Radio:
@@ -319,15 +334,36 @@ class Radio:
         for c in list((mc.contacts or {}).values()):
             self._feed(contact_advert(c))
         await mc.start_auto_message_fetching()
-        problem = None if slot is not None else (
+        missing = None if slot is not None else (
             f"the node has no channel {self.channel_name!r}" if self.channel_name else "no net channel yet")
+        scope = await self._saved_scope(mc)
+        problem = "; ".join(p for p in (missing, scope_problem(scope)) if p) or None
         self._set(connected=True, firmware=firmware, node_name=si.get("name") or None,
-                  node_key=si.get("public_key") or None, channel_slot=slot, problem=problem,
+                  node_key=si.get("public_key") or None, channel_slot=slot, problem=problem, scope=scope,
                   battery_mv=await self._battery())
         log.info("radio: connected to %r over %s (firmware %s), net channel %s in slot %s",
                  self.status.node_name, self.settings.transport, firmware, self.channel_name or "-", slot)
-        if problem:
-            log.error("radio: %s; the station cannot run a net until it has one", problem)
+        if missing:
+            log.error("radio: %s; the station cannot run a net until it has one", missing)
+        if scope:
+            log.error("radio: %s", scope_problem(scope))
+
+    async def _saved_scope(self, mc) -> str | None:
+        """The default flood scope saved on the node, or None. A node whose firmware is older
+        than the question (before 1.15) has none to save, and does not answer it."""
+        from meshcore import EventType
+
+        ask = getattr(mc.commands, "get_default_flood_scope", None)
+        if ask is None:
+            return None
+        try:
+            ev = await ask()
+        except Exception as e:  # noqa: BLE001  (a question an older node cannot answer must not stop the connect)
+            log.debug("radio: the node did not say whether it has a default scope: %s", e)
+            return None
+        if ev.type != EventType.DEFAULT_FLOOD_SCOPE:
+            return None
+        return (ev.payload or {}).get("scope_name") or None
 
     async def _find_channel(self, mc, slots: int) -> int | None:
         """The slot holding the net channel. Reading every slot also gives the library each
