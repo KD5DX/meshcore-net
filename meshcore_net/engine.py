@@ -13,8 +13,9 @@ emergency net takes a callsign on the website's emergency net control list, to o
 to extend, close or stop it.
 
 The station answers ``!net`` commands on the channel, within airtime limits: a question or
-a refusal is answered once per sender per command word every 10 minutes, and there are at
-most 6 answers in any 10 minutes. It never answers a check-in during a net. Commands and
+a refusal is answered once per sender per command word a minute, and there are at most 6
+answers a minute. The request that finds the 6 used up gets one "busy" notice, and then
+nothing until there is room again. It never answers a check-in during a net. Commands and
 their answers are not part of a net's record. A direct message gets only a pointer to the
 channel.
 
@@ -53,9 +54,11 @@ CONSOLE_KEEP = 200  # console command ids remembered, so a command the website h
 COMMANDS_KEEP = 200  # channel command ids remembered, so a command the mesh delivers twice runs once
 
 # Every answer on the channel floods every repeater in range, so answers are rationed.
-ANSWER_COOLDOWN = 10 * MINUTE  # a question or a refusal: one answer per sender per command word in this time
-ANSWER_WINDOW = 10 * MINUTE
+ANSWER_COOLDOWN = MINUTE  # a question or a refusal: one answer per sender per command word in this time
+ANSWER_WINDOW = MINUTE
 ANSWERS_MAX = 6  # answers on the channel in any ANSWER_WINDOW, all senders together
+BUSY = "Busy: the station answers at most {max} requests a minute. Ask again in a minute."
+DM_POINTER_COOLDOWN = 10 * MINUTE  # a direct message's sender is pointed to the channel at most this often
 
 CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP")  # these take a member's callsign
 HELP = ("Cmds: !net open|drill|emergency [min], extend min, close, stop, status, rollcall, help. "
@@ -231,7 +234,7 @@ class Engine:
             # "pins" is no longer used (contract 1.3); it stays so that older code still loads this state.
             self.s: dict[str, Any] = {"v": STATE_VERSION, "since": now, "handled": {}, "orphans": [], "pins": {},
                                       "nodes": {}, "published": {}, "net": None, "console": [], "commands": [],
-                                      "answered": {}, "answers": []}
+                                      "answered": {}, "answers": [], "busy": False}
         else:
             if state.get("v") != STATE_VERSION:
                 raise ValueError(f"engine state version {state.get('v')!r} is not {STATE_VERSION}")
@@ -240,6 +243,7 @@ class Engine:
             self.s.setdefault("commands", [])  # ... and before commands came on the channel
             self.s.setdefault("answered", {})
             self.s.setdefault("answers", [])
+            self.s.setdefault("busy", False)
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -293,7 +297,8 @@ class Engine:
         self.s["orphans"] = [o for o in self.s["orphans"] if not self._dealt_with(o["opens_at"])]
         cutoff = now - HANDLED_KEEP
         self.s["handled"] = {k: v for k, v in self.s["handled"].items() if v >= cutoff}
-        self.s["answered"] = {k: v for k, v in self.s["answered"].items() if now - v < ANSWER_COOLDOWN}
+        self.s["answered"] = {k: v for k, v in self.s["answered"].items()
+                              if now - v < (DM_POINTER_COOLDOWN if k.startswith("dm:") else ANSWER_COOLDOWN)}
         return out
 
     def _dealt_with(self, opens_at: int) -> bool:
@@ -514,7 +519,7 @@ class Engine:
         """A direct message is not a command (contract 1.3). Its sender is pointed to the
         channel, at most once every 10 minutes."""
         key = dm.key.lower()
-        if not self._due(f"dm:{key}", now):
+        if not self._due(f"dm:{key}", now, DM_POINTER_COOLDOWN):
             return []
         self.s["answered"][f"dm:{key}"] = now
         node = self._node_keyed(key)
@@ -584,28 +589,46 @@ class Engine:
         found = callsigns(sender)
         return found[0] if found else (sender or "unknown")
 
-    def _due(self, key: str, now: int) -> bool:
+    def _due(self, key: str, now: int, cooldown: int = ANSWER_COOLDOWN) -> bool:
         last = self.s["answered"].get(key)
-        return last is None or now - last >= ANSWER_COOLDOWN
+        return last is None or now - last >= cooldown
 
     def _answer(self, sender: str, who: str, verb: str, template: str, now: int, *, limited: bool = True,
                 values: dict | None = None, lists: dict | None = None) -> list[Action]:
         """Answer a command on the channel, within the airtime limits, as ``@WHO text``.
 
-        ``limited`` (questions and refusals): once per sender per command word every 10
-        minutes. Every answer counts toward at most 6 in any 10 minutes. The command itself
-        has already run; only its answer is skipped, and the log says so. An answer is not
-        part of a net's record: no ``net.message``, and its copies heard back are not
-        published either."""
+        ``limited`` (questions and refusals): once per sender per command word a minute; a
+        repeat inside the minute is skipped, and the answer it already had is on the channel.
+        Every answer counts toward at most 6 a minute, all senders together. The request that
+        finds them used up gets ONE busy notice, so whoever asked learns why there is no
+        answer; after that, nothing until an answer goes out again. Either way the command
+        itself has already run, and the log says what was skipped. An answer is not part of a
+        net's record: no ``net.message``, and its copies heard back are not published either."""
         key = f"{sender.lower()}|{verb}"
         if limited and not self._due(key, now):
-            return [Log("info", f"not answered on the channel: {sender!r} asked {verb} again within "
-                                f"{ANSWER_COOLDOWN // MINUTE} min")]
+            return [Log("info", f"not answered on the channel: {sender!r} asked {verb} again within a minute")]
         recent = [t for t in self.s["answers"] if now - t < ANSWER_WINDOW]
         self.s["answers"] = recent
         if len(recent) >= ANSWERS_MAX:
-            return [Log("warning", f"not answered on the channel: {ANSWERS_MAX} answers in the last "
-                                   f"{ANSWER_WINDOW // MINUTE} min already ({sender!r}, {verb})")]
+            if self.s["busy"]:
+                return [Log("warning", f"not answered on the channel: {ANSWERS_MAX} answers in the last minute "
+                                       f"already, and the busy notice has gone ({sender!r}, {verb})")]
+            self.s["busy"] = True
+            return [Log("warning", f"not answered on the channel: {ANSWERS_MAX} answers in the last minute "
+                                   f"already; said busy once ({sender!r}, {verb})")] + \
+                self._say_answer(who, BUSY.format(max=ANSWERS_MAX), verb, now)
+        out = self._say_answer(who, template, verb, now, values=values, lists=lists)
+        if any(isinstance(a, Send) for a in out):
+            if limited:
+                self.s["answered"][key] = now
+            self.s["answers"].append(now)
+            self.s["busy"] = False
+        return out
+
+    def _say_answer(self, who: str, template: str, verb: str, now: int, *, values: dict | None = None,
+                    lists: dict | None = None) -> list[Action]:
+        """One message on the channel addressed to ``who``, within 160 bytes (the name goes
+        first if it fits), kept out of the net's record."""
         prefix = "@" + who.replace("{", "(").replace("}", ")") + " "
         text = render(prefix + template, values or {}, sender=self.node_name, lists=lists)
         if text is None:
@@ -613,9 +636,6 @@ class Engine:
         if text is None:
             return [Log("error", f"an answer to {verb} would not fit in 160 bytes, so it was not sent: "
                                  f"{template!r}")]
-        if limited:
-            self.s["answered"][key] = now
-        self.s["answers"].append(now)
         ts = now // 1000
         if self.net:
             self.net["unpublished"].append(message_id(ts, f"{self.node_name}: {text}"))
