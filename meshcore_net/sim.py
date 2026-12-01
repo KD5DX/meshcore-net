@@ -177,6 +177,9 @@ def run(scenario: Scenario, station: str = DEFAULT_STATION) -> Result:
                 events.append({"seq": len(events) + 1, "type": a.type, "at": a.at, "data": a.data})
             elif isinstance(a, Send):
                 transcript.append(f"{clock(now)}  >> {engine.node_name}: {a.text}")
+                if a.record is not None:  # no radio here: every message counts as sent
+                    events.append({"seq": len(events) + 1, "type": a.record.type, "at": a.record.at,
+                                   "data": a.record.data})
             elif isinstance(a, Reply):
                 transcript.append(f"{clock(now)}  >> DM to {a.key}: {a.text}")
             elif isinstance(a, Silence):

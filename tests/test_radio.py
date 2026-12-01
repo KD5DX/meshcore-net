@@ -131,7 +131,9 @@ def test_the_stations_own_message_heard_back_links_to_the_id_it_was_published_un
     engine = Engine("kd5dx-test", cfg, now=TS * 1000 - 1000, node_name=BOT)
     out = engine.handle(Tick(), TS * 1000)
     send = next(a for a in out if isinstance(a, Send))
-    published = next(a for a in out if isinstance(a, Emit) and a.type == "net.message")
+    published = send.record  # recorded only once the radio has taken it, so not a separate action
+    assert published.type == "net.message"
+    assert not any(isinstance(a, Emit) and a.type == "net.message" for a in out)
     (e,) = read(log_frame(channel_packet(f"{BOT}: {send.text}", ts=send.sender_ts, path=b"\xa5")))
     assert heard(e.payload, CHANNEL).msg == published.data["msg"]
 

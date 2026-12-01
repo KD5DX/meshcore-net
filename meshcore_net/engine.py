@@ -118,7 +118,14 @@ class Health:
     internet: str = "ok"
 
 
-Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health]
+@dataclass(frozen=True)
+class Sent:
+    """The radio took a channel message, so its ``net.message`` can now be recorded. A message
+    that is dropped, held too long, refused or never sent is never recorded as said."""
+    record: Emit
+
+
+Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent]
 
 
 # ---- actions --------------------------------------------------------------------------------
@@ -126,9 +133,11 @@ Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert
 @dataclass(frozen=True)
 class Send:
     """Post on the net channel. The radio sends it with ``sender_ts`` so that the station's
-    own message, heard back from repeaters, matches the id it was published under."""
+    own message, heard back from repeaters, matches the id it was published under. ``record``
+    is its ``net.message``, for the website only once the radio has taken it (``Sent``)."""
     text: str
     sender_ts: int
+    record: Emit | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -224,6 +233,8 @@ class Engine:
             out += self._direct(inp, now)
         elif isinstance(inp, ConsoleCommand):
             out += self._console(inp, now)
+        elif isinstance(inp, Sent):
+            out.append(inp.record)
         elif isinstance(inp, Advert):
             out += self._advert(inp, now)
         elif isinstance(inp, ConfigUpdate):
@@ -382,10 +393,10 @@ class Engine:
         net["sent"] += 1
         ts = now // 1000
         mid = message_id(ts, f"{self.node_name}: {text}")
-        return [Send(text, ts),
-                Emit("net.message", now, {"net": net["id"], "msg": mid, "sender": self.node_name, "text": text,
-                                          "kind": "bot", "station": self.config.club_call, "grid": None,
-                                          "loc": None, "hops": 0, "snr": None})]
+        # Counted above as said (the airtime cap counts attempts); recorded only once sent.
+        return [Send(text, ts, record=Emit("net.message", now, {
+            "net": net["id"], "msg": mid, "sender": self.node_name, "text": text, "kind": "bot",
+            "station": self.config.club_call, "grid": None, "loc": None, "hops": 0, "snr": None}))]
 
     # ---- the channel ------------------------------------------------------------------------
 
