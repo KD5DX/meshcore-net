@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.2
+# MeshCoreNet station API: contract v1.3
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -147,10 +147,13 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
 - `station` (1.2): the station id the website knows this request's credential as. A
   station whose own id differs has every event refused (400), so it says so in its log and
   in `meshcorenet doctor`. A config without the field comes from a site older than 1.2.
-- `operators`: the callsigns that may command the station by direct message, and the
-  callsigns the website's console accepts: the club call and every member callsign.
+- `operators`: the callsigns that may command the station with `!net` on the net channel
+  (by direct message before 1.3), and the callsigns the website's console accepts: the club
+  call and every member callsign. On the channel the station reads the callsign from the
+  sender's node name, which anyone holding the channel's key can set: a claim, not a proof.
 - `emergency_operators` (1.1): the only callsigns that may open an emergency net, or
-  extend, close or stop one while it is open, by direct message or from the console.
+  extend, close or stop one while it is open, on the channel (checked against the node
+  name, as above) or from the console.
   Officers set the list, and the club call is on it only if they list it. It is never
   empty: rather than send an empty list, the site answers 503. The station refuses such a
   command from anyone else with *"Emergency nets are limited to the club's emergency net
@@ -198,8 +201,8 @@ At most **100 events** and **256 KB**. Each event is
 | `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
 | `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
-| `command` | `from_call`, `key_fp` (hex), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`unknown-node`/`not-an-operator`/`key-mismatch`, and from 1.1 `not-emergency-control`) |
-| `operator.pinned` | `call`, `key_fp` (hex) |
+| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex; only before 1.3, when commands came by direct message: the sender's key), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`; before 1.3 also `unknown-node`/`key-mismatch`) |
+| `operator.pinned` | Before 1.3 only (a station from 1.3 never sends it; a site still accepts it): `call`, `key_fp` (hex) |
 | `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, a net already open or no net open, and `reply` says why) |
 
 A `net.changed` for a net the site has no row for changes no row. Send `net.opened` first.
@@ -257,8 +260,9 @@ station then asks only every 5 minutes.
   "commands": [ { "id": 41, "text": "NET OPEN 30", "by": "KJ5HST", "created_at": 1796693400000 } ] }
 ```
 
-- `text` is a command in the direct-message syntax (`NET OPEN 30`, `NET CLOSE`, …), so the
-  station runs it exactly as it would run an operator's direct message.
+- `text` is a command in the station's syntax (`NET OPEN 30`, `NET CLOSE`, …; the `!` the
+  channel requires is optional here), so the station runs it exactly as it would run a
+  member's `!net` command on the channel.
 - `by` is the officer's callsign. The website has already checked who sent the command
   (a person who may edit the club's website, using a callsign on the config's
   `operators`, and for an emergency net one on `emergency_operators`), so the station
@@ -271,8 +275,8 @@ station then asks only every 5 minutes.
 - The website hands a command out on every request until the station's
   `console.command` event for its `id` arrives. The station runs each `id` once and
   remembers the ids it has run.
-- The answers that a direct message would get go into the `console.command` event's
-  `reply` instead. Nothing is sent back over the radio.
+- The answers that a command on the channel would get go into the `console.command`
+  event's `reply` instead. Nothing is sent over the radio in answer.
 
 ### `POST /register`
 
@@ -334,3 +338,9 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.3** (December 2026), all within schema 1:
+- Commands move from direct messages to the net channel (`!net open 30`, `!net status`, …),
+  at the club's request. A `command` event has no `key_fp` (it is optional from 1.3), and
+  `operator.pinned` is no longer sent. A site from before 1.3 refuses a `command` without
+  `key_fp`, so the site is updated first.
