@@ -8,11 +8,12 @@ clock or does I/O, every rule can be tested by feeding inputs at chosen times.
 
 A net's life (design §6.3): ``idle → open → closed``, one net at a time. Scheduled nets
 come from the website's occurrences; ``open``, ``drill`` and ``emergency`` nets are started
-by an operator's direct message. The engine's whole state is ``Engine.state``, plain JSON:
+by an operator's direct message or the website's console. An emergency net takes a callsign
+on the website's emergency net control list, to open it and to extend, close or stop it. The engine's whole state is ``Engine.state``, plain JSON:
 the store saves it after every input, and a restart passes it back, so a restart inside an
 open window resumes silently and never loses a net.
 
-The events are contract v1 (docs/contract/CONTRACT.md) without their ``seq``: the outbox
+The events are contract v1.1 (docs/contract/CONTRACT.md) without their ``seq``: the outbox
 numbers them as it stores them.
 """
 
@@ -41,10 +42,13 @@ HANDLED_KEEP = 35 * 24 * 60 * MINUTE
 CONSOLE_KEEP = 200  # console command ids remembered, so a command the website hands out twice runs once
 
 HELP = "Cmds: NET OPEN|DRILL|EMERGENCY [min], NET EXTEND min, NET CLOSE, NET STOP, NET ROLLCALL, NET STATUS"
+NOT_EMERGENCY_CONTROL = "not-emergency-control"  # a ``command`` event's reason (contract 1.1)
+EMERGENCY_ONLY = "Emergency nets are limited to the club's emergency net control list."
 REFUSED = {
     UNKNOWN_NODE: "Refused: this station has no advert from your node yet. Send a flood advert.",
     NOT_AN_OPERATOR: "Not authorized: your node name must include an operator's callsign.",
     KEY_MISMATCH: "Refused: that callsign is pinned to another node's key.",
+    NOT_EMERGENCY_CONTROL: EMERGENCY_ONLY,
 }
 
 
@@ -85,7 +89,8 @@ class DirectMessage:
 class ConsoleCommand:
     """A command an officer queued on the club's website console (``GET /commands``). The
     website has already checked who sent it, so it runs like an operator's direct message,
-    except that the answers go back to the website instead of out on the radio."""
+    except that the answers go back to the website instead of out on the radio. Only the
+    emergency net control list is checked again here, against the net this station has open."""
     id: int  # the website's command id
     text: str  # ``NET OPEN 30``
     by: str  # the officer's callsign
@@ -464,16 +469,19 @@ class Engine:
         key = dm.key.lower()
         node = self._node_keyed(key)
         decision = authorize(node.name if node else None, key, self.config.operators, self.s["pins"])
+        accepted, reason = decision.accepted, decision.reason
+        if accepted and self._emergency_refused(verb, decision.call):
+            accepted, reason = False, NOT_EMERGENCY_CONTROL
         from_call = decision.call or ((node.name if node else "") or "unknown")[:20]
         out: list[Action] = [Emit("command", now, {"from_call": from_call, "key_fp": key, "text": dm.text[:500],
-                                                   "accepted": decision.accepted, "reason": decision.reason})]
+                                                   "accepted": accepted, "reason": reason})]
         if decision.pin:
             self.s["pins"][decision.call] = key
             out.append(Emit("operator.pinned", now, {"call": decision.call, "key_fp": key}))
-        if not decision.accepted:
-            return out + [Log("warning", f"refused {dm.text!r} from {key} ({from_call}): {decision.reason}"),
-                          Reply(key, REFUSED[decision.reason])]
-        actions, replies = self._command(verb, arg, decision.call, now)
+        if not accepted:
+            return out + [Log("warning", f"refused {dm.text!r} from {key} ({from_call}): {reason}"),
+                          Reply(key, REFUSED[reason])]
+        actions, replies, _ = self._command(verb, arg, decision.call, now)
         return out + actions + [Reply(key, text) for text in replies]
 
     def _console(self, cmd: ConsoleCommand, now: int) -> list[Action]:
@@ -485,18 +493,36 @@ class Engine:
         by = cmd.by.strip().upper()[:20] or "CONSOLE"
         verb, arg = parse_command(cmd.text)
         if verb is None:
-            actions, replies = [], [f"Not a command: {cmd.text[:60]!r}. {HELP}"]
+            actions, replies, done = [], [f"Not a command: {cmd.text[:60]!r}. {HELP}"], False
+        elif self._emergency_refused(verb, by):
+            actions, replies, done = [], [EMERGENCY_ONLY], False
         else:
-            actions, replies = self._command(verb, arg, by, now)
+            actions, replies, done = self._command(verb, arg, by, now)
         reply = "\n".join(replies)[:1000]
-        return [Emit("console.command", now, {"id": cmd.id, "by": by, "text": cmd.text[:500], "reply": reply}),
+        return [Emit("console.command", now, {"id": cmd.id, "by": by, "text": cmd.text[:500], "reply": reply,
+                                              "accepted": done}),
                 Log("info", f"console {cmd.text!r} from {by}: {reply}")] + actions
 
-    def _command(self, verb: str, arg: str | None, call: str, now: int) -> tuple[list[Action], list[str]]:
-        """Run one command for an authorized operator: the actions it takes, and its answers
-        (a direct message's replies, or the website console's result)."""
+    def _emergency_refused(self, verb: str, call: str) -> bool:
+        """Whether the emergency net control list refuses this command: opening an emergency
+        net, or extending, closing or stopping one that is open, from a callsign not on it. A
+        website older than contract 1.1 sends no list, and then every operator may, as before."""
+        allowed = self.config.emergency_operators
+        if allowed is None:
+            return False
         net = self.net
-        reply = lambda text: ([], [text])  # noqa: E731
+        restricted = verb == "EMERGENCY" or (verb in ("EXTEND", "CLOSE", "STOP") and net is not None
+                                             and net["kind"] == "emergency")
+        return restricted and call.upper() not in allowed
+
+    def _command(self, verb: str, arg: str | None, call: str, now: int) -> tuple[list[Action], list[str], bool]:
+        """Run one command for an authorized operator: the actions it takes, its answers (a
+        direct message's replies, or the website console's result), and whether it did what
+        was asked (the console's ``accepted``): False for "Already open", "No net open." and a
+        usage answer."""
+        net = self.net
+        reply = lambda text: ([], [text], False)  # noqa: E731  a refusal
+        answer = lambda text: ([], [text], True)  # noqa: E731
 
         if verb in ("OPEN", "DRILL", "EMERGENCY"):
             if net:
@@ -509,23 +535,23 @@ class Engine:
             kind = verb.lower()
             opened = self._open(self._new_net(schedule.net_id(self.station, now), kind, self._title(now), now,
                                               closes, now, until=until, opened_by=call), now)
-            return opened, [f"{kind.capitalize()} net open until {until}."]
+            return opened, [f"{kind.capitalize()} net open until {until}."], True
 
         if verb in ("ROLLCALL", "ROSTER"):
             if not net:
                 return reply("No net open.")
             calls = [c["station"] for c in net["checkins"]]
-            return [], chunk(f"Roll call ({len(calls)}):", calls)
+            return [], chunk(f"Roll call ({len(calls)}):", calls), True
 
         if verb == "STATUS":
             health = f"Radio {self.health.radio}, internet {self.health.internet}."
             if net:
                 left = max(0, round((net["closes_at"] - now) / MINUTE))
-                return reply(f"{net['kind'].capitalize()} net open until {net['until']}, {left} min left, "
-                             f"{len(net['checkins'])} in. {health}")
+                return answer(f"{net['kind'].capitalize()} net open until {net['until']}, {left} min left, "
+                              f"{len(net['checkins'])} in. {health}")
             nxt = schedule.next_occurrence(self.config.occurrences, now)
             when = f"Next: {nxt.date} {format_until(nxt.opens_at, self.config.timezone)}." if nxt else "None scheduled."
-            return reply(f"Idle. {when} {health}")
+            return answer(f"Idle. {when} {health}")
 
         if verb in ("EXTEND", "CLOSE", "STOP") and not net:
             return reply("No net open.")
@@ -536,12 +562,12 @@ class Engine:
             net["closes_at"] += minutes * MINUTE
             net["until"] = format_until(net["closes_at"], self.config.timezone)
             return [Emit("net.changed", now, {"net": net["id"], "closes_at": net["closes_at"]})], [
-                f"Extended: open until {net['until']}."]
+                f"Extended: open until {net['until']}."], True
         if verb == "CLOSE":
-            return self._close(now, "closed_early"), ["Closed."]
+            return self._close(now, "closed_early"), ["Closed."], True
         if verb == "STOP":
-            return self._close(now, "stopped"), ["Stopped. Nothing more will be sent."]
-        return reply(HELP)
+            return self._close(now, "stopped"), ["Stopped. Nothing more will be sent."], True
+        return answer(HELP) if verb == "HELP" else reply(HELP)
 
     def _title(self, now: int) -> str:
         """A commanded net's title: the scheduled net's, when there is one, else the club's."""

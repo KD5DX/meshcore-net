@@ -425,6 +425,77 @@ def test_close_stop_extend_rollcall_and_bad_commands():
     r.assert_valid()
 
 
+# ---- emergency nets take the emergency net control list (contract 1.1) ----------------------
+
+EMERGENCY_ONLY = "Emergency nets are limited to the club's emergency net control list."
+CLUB_KEY = "cc" * 32
+
+
+def test_emergency_nets_take_the_emergency_list_by_direct_message():
+    # Both are operators; only KJ5HST is on the emergency list (example_json's default).
+    r = Run(config(occurrences=[]), now=T0)
+    operator(r)
+    operator(r, "KD5DX Club", CLUB_KEY)
+    club = lambda text: r.do(DirectMessage(CLUB_KEY[:12], text))  # noqa: E731
+    me = lambda text: r.do(DirectMessage(OP_PREFIX, text))  # noqa: E731
+    club("NET EMERGENCY 30")    # refused: not on the list
+    me("NET EMERGENCY 30")      # opens
+    club("NET STATUS")          # anyone may ask
+    club("NET EXTEND 15")       # refused, and so are CLOSE and STOP
+    club("NET CLOSE")
+    club("NET STOP")
+    me("NET CLOSE")             # closes
+    club("NET OPEN 30")         # every other net stays open to every operator
+    club("NET CLOSE")
+    commands = [(e.data["from_call"], e.data["text"], e.data["accepted"], e.data["reason"]) for e in r.events("command")]
+    assert [c for c in commands if not c[2]] == [
+        ("KD5DX", "NET EMERGENCY 30", False, "not-emergency-control"),
+        ("KD5DX", "NET EXTEND 15", False, "not-emergency-control"),
+        ("KD5DX", "NET CLOSE", False, "not-emergency-control"),
+        ("KD5DX", "NET STOP", False, "not-emergency-control"),
+    ]
+    assert len(commands) == 9
+    assert [(e.data["kind"], e.data["opened_by"]) for e in r.events("net.opened")] == [
+        ("emergency", "KJ5HST"), ("open", "KD5DX")]
+    assert [e.data["status"] for e in r.events("net.closed")] == ["closed_early", "closed_early"]
+    assert r.replies()[0] == EMERGENCY_ONLY
+    assert r.replies()[2].startswith("Emergency net open until")      # STATUS, from the refused callsign
+    assert r.replies()[3:6] == [EMERGENCY_ONLY] * 3
+    r.assert_valid()
+
+
+def test_emergency_nets_take_the_emergency_list_from_the_console_and_its_result_says_so():
+    r = Run(config(occurrences=[]), now=T0)
+    cmd = lambda i, text, by: r.do(ConsoleCommand(i, text, by))  # noqa: E731
+    cmd(1, "NET EMERGENCY 30", "KD5DX")   # refused
+    cmd(2, "NET EMERGENCY 30", "kj5hst")  # opens: the list is compared in capitals
+    cmd(3, "NET CLOSE", "KD5DX")          # refused
+    cmd(4, "NET STATUS", "KD5DX")         # answered
+    cmd(5, "NET OPEN", "KJ5HST")          # already open: not done
+    cmd(6, "NET CLOSE", "KJ5HST")         # closes
+    cmd(7, "NET CLOSE", "KD5DX")          # no net open: not done
+    cmd(8, "hello", "KJ5HST")             # not a command: not done
+    results = [(e.data["id"], e.data["accepted"]) for e in r.events("console.command")]
+    assert results == [(1, False), (2, True), (3, False), (4, True), (5, False), (6, True), (7, False), (8, False)]
+    replies = [e.data["reply"] for e in r.events("console.command")]
+    assert replies[0] == replies[2] == EMERGENCY_ONLY
+    assert replies[4].startswith("Already open") and replies[6] == "No net open."
+    assert [e.data["opened_by"] for e in r.events("net.opened")] == ["KJ5HST"]
+    r.assert_valid()
+
+
+def test_a_website_older_than_contract_1_1_leaves_emergency_nets_to_every_operator():
+    older = example_json([])
+    del older["emergency_operators"]
+    r = Run(NetConfig.parse(older), now=T0)
+    operator(r, "KD5DX Club", CLUB_KEY)
+    r.do(DirectMessage(CLUB_KEY[:12], "NET EMERGENCY 30"))
+    r.do(ConsoleCommand(1, "NET CLOSE", "KD5DX"))
+    assert [e.data["kind"] for e in r.events("net.opened")] == ["emergency"]
+    assert [e.data["accepted"] for e in r.events("console.command")] == [True]
+    r.assert_valid()
+
+
 # ---- restarts, late openings, missed and skipped nets ------------------------------------------
 
 def test_restart_inside_the_window_resumes_silently():
@@ -559,7 +630,7 @@ def test_a_console_command_runs_like_a_direct_message_but_answers_the_website():
     assert r.sends()[0][1].startswith("DRILL: ")
     assert r.replies() == []  # nothing goes back over the radio
     assert [e.data for e in r.events("console.command")] == [
-        {"id": 7, "by": "KJ5HST", "text": "NET DRILL 10", "reply": "Drill net open until 7:40 PM."}]
+        {"id": 7, "by": "KJ5HST", "text": "NET DRILL 10", "reply": "Drill net open until 7:40 PM.", "accepted": True}]
     assert r.events("command") == [] and r.events("operator.pinned") == []
     r.assert_valid()
 
