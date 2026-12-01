@@ -25,6 +25,11 @@ Around it run:
   holds them while the node is reconnecting (2 minutes at most: a late net message is
   worse than none), and drops everything queued on ``Silence``.
 
+SIGTERM (what ``pkill`` and systemd send) stops it cleanly: the loops end, the radio link is
+closed, and ``status.json`` is written one last time with ``stopped_at``, so it never goes
+on saying "connected" for a station that has gone. SIGHUP is left alone: ``nohup`` ignores
+it, so closing the terminal that started the station does not stop it.
+
 Startup order matters to the engine's orphan logic: the cached config, then the engine
 with its saved state, then a tick, then a fresh config from the website. With no cached
 config (the very first run) the station waits for the website before anything else.
@@ -33,10 +38,12 @@ config (the very first run) the station waits for the website before anything el
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -47,7 +54,7 @@ from typing import Any
 
 from . import __version__
 from .engine import ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, Reply, Send, Sent, Silence, Tick
-from .hostsleep import SleepRecord, SleepWatch
+from .hostsleep import SleepRecord, SleepWatch, span
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
 from .radio import Radio, RadioStatus
@@ -126,16 +133,6 @@ def source_commit(package_dir: Path | None = None) -> str | None:
     if head.returncode != 0 or not sha:
         return None
     return f"{sha}-dirty" if dirty.returncode == 0 and dirty.stdout.strip() else sha
-
-
-def span(seconds: float) -> str:
-    """A length of time for a log line: "45 s", "2 min 05 s", "8 h 39 min"."""
-    s = int(round(seconds))
-    if s < 60:
-        return f"{s} s"
-    if s < 3600:
-        return f"{s // 60} min {s % 60:02d} s"
-    return f"{s // 3600} h {s % 3600 // 60:02d} min"
 
 
 class Transmitter:
@@ -230,6 +227,9 @@ class Station:
         self.sleep.on_sleep = self._slept
         self._source_commit = commit
         self.commit: str | None = None  # read at start: the code this process runs
+        self.stopped_at: int | None = None
+        self._stopping = False
+        self._main: asyncio.Task | None = None
 
     # ---- the queue --------------------------------------------------------------------------
 
@@ -436,7 +436,9 @@ class Station:
             "updated_at": self.now_ms(), "started_at": int(self.started * 1000), "clock_synced": self.clock_synced(),
             "commit": self.commit, "config_etag": self.store.get("config_etag") or None,
             "host": self.sleep.record.heartbeat(),
-            "radio": {k: v for k, v in asdict(self.radio.status).items() if k != "changes"},
+            "radio": {k: v for k, v in asdict(self.radio.status).items() if k != "changes"}
+            | ({"connected": False, "problem": "the station stopped"} if self.stopped_at else {}),
+            "stopped_at": self.stopped_at,
             "channel": self.engine.config.channel, "node_name": self.engine.node_name,
             "website": {"heartbeat": hb.status if hb else None, "heartbeat_reason": hb.reason if hb else None,
                         "delivery": self.delivery.last.reason if self.delivery.last and self.delivery.last.status != 200
@@ -496,14 +498,34 @@ class Station:
             await asyncio.sleep(pause)
             pause = min(RESTART_MAX_S, pause * 2)
 
+    def stop(self) -> None:
+        """End ``run()`` cleanly (SIGTERM calls this)."""
+        if self._main is not None and not self._stopping:
+            self._stopping = True
+            log.info("stopping: asked to")
+            self._main.cancel()
+
     async def run(self) -> None:
         tasks = await self.start()
+        loop = asyncio.get_running_loop()
+        self._main = asyncio.current_task()
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):  # not on Windows, or a thread
+            loop.add_signal_handler(signal.SIGTERM, self.stop)
         try:
             await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            if not self._stopping:
+                raise
+            if hasattr(self._main, "uncancel"):
+                self._main.uncancel()
         finally:
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+                loop.remove_signal_handler(signal.SIGTERM)
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            self.stopped_at = self.now_ms()
+            self.write_status()
             await self.site.close()
             self.store.close()
 

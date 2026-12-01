@@ -33,6 +33,7 @@ from pathlib import Path
 
 from . import __version__
 from .contract import STATION_ID, check_batch
+from .hostsleep import span
 from .localconfig import CONFIG_FILE, LocalConfig, LocalConfigError, default_home, render
 from .netconfig import ConfigError, NetConfig
 from .radio import TRANSPORTS, Radio, RadioSettings, find_serial_ports
@@ -333,11 +334,24 @@ def doctor(args) -> int:
     answer = asyncio.run(website())
     netcfg = None
     if answer.status == 200:
-        say(OK, "website", "reachable, and it accepts this station")
+        unreadable = None
         try:
             netcfg = NetConfig.parse(answer.body)
         except ConfigError as e:
-            fail("net config", f"the website's config does not read: {e}")
+            unreadable = e
+        known = netcfg.station if netcfg else None
+        if known is None or known == cfg.station:
+            say(OK, "website", f"reachable, and it knows this key as station {known}" if known else
+                "reachable, and it accepts this station's key")
+        else:
+            fail("website", f"it knows this key as station {known!r}, but config.toml says station = "
+                            f"{cfg.station!r}, so it refuses every event: set station = \"{known}\" in config.toml, "
+                            "or ask an officer to rename the Net Stations entry")
+        if netcfg and known is None:
+            say(WARN, "station id", "the website is older than contract 1.2 and does not say which station it "
+                                    "knows this key as")
+        if unreadable:
+            fail("net config", f"the website's config does not read: {unreadable}")
     elif answer.status == 401:
         reason = answer.body.get("reason", "") if isinstance(answer.body, dict) else ""
         fail("website", f"refused this station ({reason}): {UNAUTHORIZED_ADVICE.get(reason, answer.reason)}")
@@ -368,6 +382,13 @@ def doctor(args) -> int:
                              f"status {age:.0f} s old")
         else:
             fail("radio", f"the running station reports: {radio.get('problem') or 'not connected'}")
+        host = st.get("host") or {}
+        last = host.get("last_sleep_at")
+        if last and time.time() * 1000 - last < 24 * 3600 * 1000:
+            say(WARN, "computer", f"it slept {host.get('sleeps')} time(s) since the station started, the last at "
+                                  f"{when(last)} for {span(host.get('last_sleep_s') or 0)}. A sleeping computer "
+                                  "drops the radio and runs no net: keep it awake (a laptop needs mains power and "
+                                  "its lid open)")
     else:
         status, error = asyncio.run(check_radio(cfg, netcfg.channel if netcfg else None))
         if error:
@@ -429,7 +450,13 @@ def status(args) -> int:
     st = read_status(cfg)
     running = station_running(cfg)
     print(f"Station {cfg.station}: " + ("running" if running else "NOT running")
-          + (f" (pid {st.get('pid')}, MeshCoreNet {st.get('version')})" if st and running else ""))
+          + (f" (pid {st.get('pid')}, MeshCoreNet {st.get('version')}"
+             + (f", commit {st['commit']}" if st.get("commit") else "") + ")" if st and running else ""))
+    if st and not running:
+        print(f"  What follows is its last report, from {when(st.get('updated_at'))}: "
+              + ("it stopped cleanly then." if st.get("stopped_at") else
+                 "it did not stop cleanly (a crash, a kill, or the computer shutting down), so this is what it "
+                 "said last, not how it ended."))
     if st:
         r, w, o = st.get("radio") or {}, st.get("website") or {}, st.get("outbox") or {}
         print(f"  Radio     {'connected to ' + repr(r.get('node_name')) if r.get('connected') else 'NOT connected'}"
@@ -438,6 +465,12 @@ def status(args) -> int:
         print(f"  Website   heartbeat {w.get('heartbeat') or '-'}; {w.get('delivered', 0)} events delivered since start"
               + (f"; last delivery problem: {w.get('delivery')}" if w.get("delivery") else ""))
         print(f"  Outbox    {o.get('pending', 0)} waiting, {o.get('set_aside', 0)} refused")
+        h = st.get("host")
+        if isinstance(h, dict):
+            print("  Computer  " + (
+                f"slept {h.get('sleeps')} time(s) since the station started, {span(h.get('asleep_s') or 0)} in all; "
+                f"the last at {when(h.get('last_sleep_at'))} for {span(h.get('last_sleep_s') or 0)}"
+                if h.get("sleeps") else "has not slept since the station started"))
         net = st.get("net")
         print("  Net       " + (f"{net['kind']} net {net['title']!r} open until {net['until']}, "
                                 f"{net['checkins']} checked in" if net else "none open"))

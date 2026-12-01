@@ -5,6 +5,8 @@ in order when it returns, and the cached config when the website cannot be reach
 
 import asyncio
 import json
+import os
+import signal
 import subprocess
 
 import pytest
@@ -584,3 +586,32 @@ def test_an_installed_copy_reports_no_commit(tmp_path):
 def test_spans_read_as_a_person_would_say_them():
     assert [span(s) for s in (0, 45, 125, 3599, 31_140)] == ["0 s", "45 s", "2 min 05 s", "59 min 59 s",
                                                               "8 h 39 min"]
+
+
+def test_sigterm_stops_the_station_cleanly_and_its_last_status_says_so(tmp_path):
+    """pkill sends SIGTERM. Before, the process died at once and status.json said "connected"."""
+    async def t():
+        site = FakeSite()
+        st = make(tmp_path, Clock(), site)
+        run = asyncio.create_task(st.run())
+        await until(lambda: site.heartbeats and site.heartbeats[-1]["radio"]["connected"])
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(run, 3)  # ends, and without an error
+        status = json.loads(st.cfg.status_file.read_text())
+        assert status["stopped_at"] == int(T0 * 1000)
+        assert (status["radio"]["connected"], status["radio"]["problem"]) == (False, "the station stopped")
+    asyncio.run(t())
+
+
+def test_cancelling_the_station_still_leaves_a_last_status(tmp_path):
+    """Ctrl-C cancels it from outside: the cancellation goes on up, after the last status."""
+    async def t():
+        site = FakeSite()
+        st = make(tmp_path, Clock(), site)
+        run = asyncio.create_task(st.run())
+        await until(lambda: site.heartbeats)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        assert json.loads(st.cfg.status_file.read_text())["stopped_at"] is not None
+    asyncio.run(t())
