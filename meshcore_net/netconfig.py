@@ -1,4 +1,4 @@
-"""The config the club's website sends a station (contract v1.2, ``GET /config``).
+"""The config the club's website sends a station (contract v1.4, ``GET /config``).
 
 The schedule, wording, channel, tag, operators and the emergency net control list all come
 from the website, so the same install serves any club. ``NetConfig.parse`` is strict: a config that does not parse is
@@ -26,13 +26,18 @@ class Announcements:
     count: int | None
     every_minutes: int | None
     include_new: bool  # name the stations that checked in since the last announcement
+    # Drill and emergency nets announce on their own cadence, uncapped, waiting for a quiet
+    # channel (contract 1.4). None from a website older than 1.4: they use the cadence above.
+    emergency_every_minutes: int | None = None
 
 
 @dataclass(frozen=True)
 class Wording:
     open: str
     close: str
-    announce: str | None = None  # an emergency net has none: a person runs it
+    # None for an emergency net from a website older than 1.4, which sends no emergency
+    # announcement: such a net does not announce.
+    announce: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,10 @@ class NetConfig:
     # The station id the website knows this credential as (contract 1.2). None from a website
     # older than 1.2.
     station: str | None = None
+    # The net kinds whose every channel message is sent and published, whatever
+    # publish_messages says (contract 1.4; mcarc.org sends drill and emergency). Empty from a
+    # website older than 1.4: publish_messages decides for every net, as before.
+    publish_all: tuple[str, ...] = ()
 
     @property
     def node_name(self) -> str:
@@ -91,13 +100,15 @@ class NetConfig:
             count=a.get("count", int) if mode == "count" else None,
             every_minutes=a.get("every_minutes", int) if mode == "every" else None,
             include_new=a.get("include_new", bool),
+            emergency_every_minutes=_optional_minutes(a, "emergency_every_minutes"),
         )
         w = _Reader(r.get("wording", dict), "config.wording")
         wording = {}
         for kind in KINDS:
             k = _Reader(w.get(kind, dict), f"config.wording.{kind}")
+            optional = kind == "emergency" and "announce" not in k.obj  # before 1.4
             wording[kind] = Wording(open=k.get("open", str), close=k.get("close", str),
-                                    announce=None if kind == "emergency" else k.get("announce", str))
+                                    announce=None if optional else k.get("announce", str))
         occurrences = []
         for i, raw in enumerate(r.get("occurrences", list)):
             o = _Reader(raw, f"config.occurrences[{i}]")
@@ -122,6 +133,7 @@ class NetConfig:
             occurrences=tuple(sorted(occurrences, key=lambda o: o.opens_at)),
             generated_at=r.get("generated_at", int),
             station=r.get("station", str) if "station" in r.obj else None,
+            publish_all=_publish_all(r),
         )
 
 
@@ -150,6 +162,27 @@ def _emergency_operators(r: _Reader) -> tuple[str, ...] | None:
     return calls
 
 
+def _publish_all(r: _Reader) -> tuple[str, ...]:
+    """Optional (added in contract 1.4): net kinds, each one of KINDS."""
+    if "publish_all" not in r.obj:
+        return ()
+    kinds = _strings(r.get("publish_all", list), "config.publish_all")
+    unknown = [k for k in kinds if k not in KINDS]
+    if unknown:
+        raise ConfigError(f"config.publish_all: unknown net kind {unknown[0]!r}")
+    return tuple(kinds)
+
+
+def _optional_minutes(a: _Reader, key: str) -> int | None:
+    """An optional whole number of minutes (added in contract 1.4), at least 1."""
+    if a.obj.get(key) is None:
+        return None
+    minutes = a.get(key, int)
+    if minutes < 1:
+        raise ConfigError(f"{a.path}.{key}: must be at least 1")
+    return minutes
+
+
 def _strings(items: list, path: str) -> list[str]:
     if not all(isinstance(s, str) for s in items):
         raise ConfigError(f"{path}: must be a list of strings")
@@ -173,15 +206,20 @@ EXAMPLE_WORDING = {
         "announce": _ANNOUNCE,
         "close": _CLOSE,
     },
+    # A drill rehearses the emergency net, marked as a drill.
     "drill": {
-        "open": "DRILL: {net} roll call is OPEN until {until}. This is a drill. Check in: !net qni CALL NAME CITY",
-        "announce": "DRILL roll call: {left} min left, {count} in. {new}",
-        "close": "DRILL: {net} roll call CLOSED. {count} checked in: {calls}. 73!",
+        "open": "DRILL: EMERGENCY NET open until {until}. This is a drill. Emergency or priority traffic first. "
+                "Check in: !net qni CALL NAME CITY STATUS.",
+        "announce": "DRILL: EMERGENCY NET until {until}. This is a drill. Priority traffic only; others stand by. "
+                    "Check in: !net qni CALL NAME CITY STATUS.",
+        "close": "DRILL: emergency net CLOSED. {count} checked in: {calls}. This was a drill. The channel is free.",
     },
     "emergency": {
-        "open": "EMERGENCY NET open on this channel. Roll call: !net qni CALL NAME CITY STATUS. "
-                "Keep the channel clear for traffic.",
-        "close": "Emergency net CLOSED. {count} stations checked in. Thank you.",
+        "open": "EMERGENCY NET open until {until}. Emergency or priority traffic first. "
+                "Check in: !net qni CALL NAME CITY STATUS. Official traffic only.",
+        "announce": "EMERGENCY NET until {until}. Emergency and priority traffic only; all others stand by. "
+                    "Check in: !net qni CALL NAME CITY STATUS.",
+        "close": "Emergency net CLOSED. {count} stations checked in. Thank you. The channel is free.",
     },
 }
 
@@ -200,7 +238,9 @@ def example_json(occurrences: list[dict] | None = None, **overrides: Any) -> dic
         "emergency_operators": ["KJ5HST"],
         "hidden_stations": [],
         "publish_messages": True,
-        "announcements": {"mode": "count", "count": 1, "every_minutes": None, "include_new": True},
+        "publish_all": ["drill", "emergency"],
+        "announcements": {"mode": "count", "count": 1, "every_minutes": None, "include_new": True,
+                          "emergency_every_minutes": 30},
         "wording": EXAMPLE_WORDING,
         "occurrences": occurrences or [],
     }

@@ -327,8 +327,8 @@ def test_drill_by_command_says_drill_every_time():
     r.until(T0 + 11 * MINUTE)
     texts = [t for _, t in r.sends()]
     assert len(texts) == 3 and all("DRILL" in t for t in texts)
-    assert texts[0] == "DRILL: KD5DX Mesh Net roll call is OPEN until 7:40 PM. This is a drill. Check in: " \
-                       "!net qni CALL NAME CITY"
+    assert texts[0] == "DRILL: EMERGENCY NET open until 7:40 PM. This is a drill. Emergency or priority traffic " \
+                       "first. Check in: !net qni CALL NAME CITY STATUS."
     opened = r.events("net.opened")[0].data
     assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
     assert "net_slug" not in opened
@@ -400,7 +400,7 @@ def test_emergency_net_makes_no_announcements():
     r.say("AI5KC: QNI AI5KC safe at home", r.now + MINUTE)
     r.until(T0 - 89 * MINUTE)
     assert [t for t, _ in r.sends()] == [-120, -90]
-    assert r.sends()[-1][1] == "Emergency net CLOSED. 1 stations checked in. Thank you."
+    assert r.sends()[-1][1] == "Emergency net CLOSED. 1 stations checked in. Thank you. The channel is free."
     r.assert_valid()
 
 
