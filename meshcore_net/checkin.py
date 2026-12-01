@@ -2,8 +2,11 @@
 
 The rules are the design's §6.4 (mcarc docs/MESH_NET_DESIGN.md):
 
-- A message is a check-in if it contains the net's tag (case-insensitive, as a whole word)
-  or starts with ``QNI``. A station's first such message counts; the engine decides that.
+- A message is a check-in if it starts with ``!net qni`` (taught since the club moved
+  commands to the channel), starts with ``QNI``, or contains the net's tag
+  (case-insensitive, as a whole word). The older two still count, so nobody who learned
+  them is silently left off the roll. A station's first such message counts; the engine
+  decides that.
 - Who: the first callsign-shaped word in the message, else in the sender's node name,
   upper-cased. With no callsign, the node name itself (``GED-1``): unlicensed participants
   are welcome.
@@ -23,6 +26,9 @@ from hashlib import sha256
 CALLSIGN_RE = re.compile(r"\b(?:[A-Z]{1,2}|[A-Z]\d|\d[A-Z])\d[A-Z]{1,4}\b")
 GRID_RE = re.compile(r"\b([A-Ra-r]{2}\d{2}(?:[A-Xa-x]{2})?)\b")
 QNI_RE = re.compile(r"^\s*QNI\b", re.IGNORECASE)
+# Quote marks a phone may put around a copied message (``“!net qni …”``).
+QUOTES = "\"'`‘’‚‛“”„‟«»‹›"
+NET_QNI_RE = re.compile(r"^[\s" + re.escape(QUOTES) + r"]*!net\s+qni\b", re.IGNORECASE)
 
 # A member's position is published to this many decimal places: about 1 km.
 POSITION_DECIMALS = 2
@@ -57,8 +63,9 @@ def identify(body: str, sender: str) -> str:
 
 
 def is_checkin(body: str, tag: str) -> bool:
-    """True if the message carries the net's tag as a whole word, or starts with QNI."""
-    if QNI_RE.search(body or ""):
+    """True if the message starts with ``!net qni`` or QNI, or carries the net's tag as a
+    whole word."""
+    if NET_QNI_RE.search(body or "") or QNI_RE.search(body or ""):
         return True
     tag = (tag or "").strip()
     if not tag:
