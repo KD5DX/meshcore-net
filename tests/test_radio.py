@@ -157,6 +157,9 @@ class FakeCommands:
         self.node = node
 
     async def send_device_query(self):
+        if self.node.answering is not None:  # a node that is slow to answer while connecting
+            self.node.asked.set()
+            await self.node.answering.wait()
         return Event(EventType.DEVICE_INFO, {"ver": "v1.14.0", "max_channels": 4})
 
     async def set_time(self, t):
@@ -182,6 +185,10 @@ class FakeCommands:
         self.node.calls.append(("send", slot, text, timestamp))
         return Event(EventType.OK, {})
 
+    async def send_msg(self, contact, text):
+        self.node.calls.append(("dm", contact["public_key"][:12], text))
+        return Event(EventType.MSG_SENT, {})
+
 
 class FakeNode:
     def __init__(self, channels=("Public", "", "#mcarc-test", ""), silent=False):
@@ -194,6 +201,10 @@ class FakeNode:
         self.contacts = {"k": {"public_key": "c79b" + "00" * 30, "type": 2, "adv_name": "Mirage", "adv_lat": 29.95,
                                "adv_lon": -98.62, "last_advert": TS}}
         self.disconnected = False
+        self.closing: asyncio.Event | None = None
+        self.closing_started = asyncio.Event()
+        self.answering: asyncio.Event | None = None
+        self.asked = asyncio.Event()
 
     def subscribe(self, kind, cb):
         self.subs[kind] = cb
@@ -207,7 +218,13 @@ class FakeNode:
     async def start_auto_message_fetching(self):
         self.calls.append(("fetching",))
 
+    def get_contact_by_key_prefix(self, prefix):
+        return next((c for c in self.contacts.values() if c["public_key"].startswith(prefix)), None)
+
     async def disconnect(self):
+        if self.closing is not None:  # a node that takes its time to let go
+            self.closing_started.set()
+            await self.closing.wait()
         self.disconnected = True
 
     async def drop(self):
@@ -307,6 +324,50 @@ def test_a_dropped_link_reconnects_and_failures_keep_retrying():
         await second.drop()  # no third node: the loop keeps trying and says why
         await until(lambda: not r.status.connected and "no MeshCore node found" in (r.status.problem or ""))
         assert not task.done()
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_a_send_while_the_link_is_closing_is_refused_not_raised():
+    """The handle goes only after the status says disconnected, so a send in between (closing
+    can take seconds) is refused instead of raising on a handle that is gone."""
+    async def t():
+        first, second = FakeNode(), FakeNode()
+        first.closing = asyncio.Event()
+        r, _ = station([first, second])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert await r.send_channel("before", 1)
+        assert await r.send_dm("c79b00000000", "hello")
+        await first.drop()
+        await first.closing_started.wait()  # inside _close, before the handle is cleared
+        assert not r.status.connected and r.status.problem == "lost the node"
+        assert not await r.send_channel("during", 2)
+        assert not await r.send_dm("c79b00000000", "during")
+        first.closing.set()
+        await until(lambda: r.mc is second and r.status.connected)
+        assert [c for c in first.calls if c[0] in ("send", "dm")] == [
+            ("send", 2, "before", 1), ("dm", "c79b00000000", "hello")]
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_nothing_is_sent_while_reconnecting_before_the_channel_is_found_again():
+    """While reconnecting, the new handle exists before the channel lookup finishes, and the
+    old slot is still on the status: a send then must wait for "connected", not use the slot."""
+    async def t():
+        first, second = FakeNode(), FakeNode()
+        second.answering = asyncio.Event()
+        r, _ = station([first, second])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        await first.drop()
+        await second.asked.wait()  # the new node is open, and still being set up
+        assert r.mc is second and not r.status.connected and r.status.channel_slot == 2
+        assert not await r.send_channel("too early", 3)
+        second.answering.set()
+        await until(lambda: r.status.connected)
+        assert [c for c in second.calls if c[0] == "send"] == []
         task.cancel()
     asyncio.run(t())
 
