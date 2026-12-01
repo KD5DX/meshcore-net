@@ -440,7 +440,7 @@ def test_a_console_command_from_the_website_opens_a_net_once_and_answers_the_web
         await asyncio.sleep(0.1)  # several more polls
         assert site.types().count("console.command") == 1 and site.types().count("net.opened") == 1
         done = next(e["data"] for e in site.stored.values() if e["type"] == "console.command")
-        assert done["id"] == 7 and done["reply"].startswith("Drill net open until")
+        assert done["id"] == 7 and done["reply"].startswith("EmCom exercise open until")
         assert radio.channel_sends[0][0].startswith("DRILL: ") and radio.replies == []
         await until(lambda: site.heartbeats)
         assert site.heartbeats[-1]["commands"] is True

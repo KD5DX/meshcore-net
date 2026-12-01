@@ -10,7 +10,7 @@ import pytest
 from meshcore_net.announce import channel_bytes
 from meshcore_net.contract import check_batch
 from meshcore_net.engine import (ANSWERS_MAX, HELP, Advert, ChannelMessage, ConsoleCommand, DirectMessage, Emit,
-                                 Engine, Heard, Log, Reply, Send, Sent, Silence, Tick, ConfigUpdate, parse_command)
+                                 Engine, Health, Heard, Log, Reply, Send, Sent, Silence, Tick, ConfigUpdate, parse_command)
 from meshcore_net.checkin import message_id
 from meshcore_net.netconfig import NetConfig, example_json
 from meshcore_net.schedule import MINUTE
@@ -572,7 +572,7 @@ def test_emergency_nets_take_the_emergency_list_on_the_channel():
     assert [e.data["status"] for e in r.events("net.closed")] == ["closed_early", "closed_early"]
     answers = [text for _, text in r.answers()]
     assert answers[0] == "@KD5DX " + EMERGENCY_ONLY
-    assert answers[1].startswith("@KD5DX Emergency net open until 8:02 PM")     # status, from the refused callsign
+    assert answers[1].startswith("@KD5DX EMERGENCY declared. Net under emergency protocols until 8:02 PM")  # status
     assert answers[2:] == ["@KD5DX " + EMERGENCY_ONLY] * 3
     r.assert_valid()
 
@@ -653,6 +653,45 @@ def test_six_answers_a_minute_then_one_busy_notice_per_rush():
     assert r.answers()[-1][1] == "@K6ABC Busy: the station answers at most 6 requests a minute. Ask again in a minute."
     assert sum("said busy once" in m for m in r.logs()) == 2
     assert all(len(f"{BOT}: {t}".encode()) <= 160 for _, t in r.answers())
+
+
+@pytest.mark.parametrize("kind, help_starts, status_starts", [
+    ("emergency", "EMERGENCY declared; emergency protocols in effect. Need help? Say what, where, how many.",
+     "EMERGENCY declared. Net under emergency protocols until "),
+    ("exercise", "EMCOM EXERCISE under emergency protocols. Need help (exercise)? Say what, where, how many.",
+     "EMCOM EXERCISE. Net under emergency protocols until "),
+])
+def test_during_an_emergency_or_exercise_help_and_status_say_so_to_everyone(kind, help_starts, status_starts):
+    r = Run(config(occurrences=[]), now=T0)
+    r.command(f"!net {kind} 60", T0)
+    r.command("!net help", T0 + MINUTE, name="W5XYZ Sam")             # a visitor
+    r.command("!net help", T0 + MINUTE, name="KJ5HST Terrell")        # a member: the emergency, not the commands
+    r.command("!net status", T0 + MINUTE, name="W5XYZ Sam")
+    answers = [t for _, t in r.answers()]
+    assert answers[0].startswith(f"@W5XYZ {help_starts}") and answers[1].startswith(f"@KJ5HST {help_starts}")
+    assert answers[2].startswith(f"@W5XYZ {status_starts}")
+    assert all(len(f"{BOT}: {t}".encode()) <= 160 for t in answers)
+    r.command("!net close", T0 + 2 * MINUTE)
+    r.command("!net help", T0 + 3 * MINUTE, name="KJ5HST Terrell")    # after it: the commands again
+    assert r.answers()[-1][1].startswith("@KJ5HST Cmds: !net open|exercise|emergency")
+
+
+def test_exercise_is_the_taught_word_and_drill_still_works():
+    assert parse_command("!net exercise 30", bang=True) == ("DRILL", "30")
+    assert parse_command("!net drill 30", bang=True) == ("DRILL", "30")
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net exercise 10", T0)
+    assert r.events("net.opened")[0].data["kind"] == "drill"
+    assert r.events("command")[0].data["text"] == "!net exercise 10"
+
+
+def test_an_emergency_status_fits_even_with_the_radio_and_internet_down():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net emergency 720", T0)
+    r.engine.health = Health(radio="down", internet="refused by the website")
+    r.command("!net status", T0 + MINUTE, name="KJ5ERL")
+    (text,) = [t for _, t in r.answers()]
+    assert text.startswith("@KJ5ERL EMERGENCY declared.") and len(f"{BOT}: {text}".encode()) <= 160
 
 
 def test_a_control_confirmation_does_not_reset_a_spent_busy_notice():
@@ -934,7 +973,7 @@ def test_a_console_command_runs_like_a_channel_command_but_answers_the_website()
     assert r.sends()[0][1].startswith("DRILL: ")
     assert r.replies() == [] and r.answers() == []  # nothing goes back over the radio
     assert [e.data for e in r.events("console.command")] == [
-        {"id": 7, "by": "KJ5HST", "text": "NET DRILL 10", "reply": "Drill net open until 7:40 PM.", "accepted": True}]
+        {"id": 7, "by": "KJ5HST", "text": "NET DRILL 10", "reply": "EmCom exercise open until 7:40 PM.", "accepted": True}]
     assert r.events("command") == [] and r.events("operator.pinned") == []
     r.assert_valid()
 
