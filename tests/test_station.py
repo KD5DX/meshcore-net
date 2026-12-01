@@ -351,6 +351,27 @@ def test_an_error_in_the_transmitter_or_a_loop_does_not_end_the_station(tmp_path
     asyncio.run(t())
 
 
+def test_a_message_the_node_refused_is_never_recorded_as_said(tmp_path, caplog):
+    """The net is still open (net.opened goes at once); only what the radio took is recorded."""
+    async def t():
+        radio, site = FakeRadio(), FakeSite()
+        radio.fail_next = 1  # the node refuses the drill's opening
+        station = make(tmp_path, Clock(), site=site, radio=radio)
+        tasks = await station.start()
+        drill(station)
+        await until(lambda: "net.opened" in site.types())
+        station.put(DirectMessage(OP_KEY[:12], "NET CLOSE"))
+        await until(lambda: "net.closed" in site.types() and station.store.pending_count() == 0
+                    and any(e["type"] == "net.message" for e in site.stored.values()))
+        said = [e["data"]["text"] for e in site.stored.values() if e["type"] == "net.message"]
+        assert len(said) == 1 and "CLOSED" in said[0]
+        assert said[0] == radio.channel_sends[0][0]
+        await stop(tasks)
+    with caplog.at_level("WARNING", logger="meshcorenet"):
+        asyncio.run(t())
+    assert any(r.getMessage().startswith("not sent on the channel: DRILL: ") for r in caplog.records)
+
+
 def test_the_transmitter_gives_up_on_a_message_held_too_long():
     async def t():
         radio = FakeRadio()
