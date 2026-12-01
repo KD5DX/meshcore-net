@@ -10,7 +10,7 @@ import pytest
 from meshcore_net.announce import channel_bytes
 from meshcore_net.contract import check_batch
 from meshcore_net.engine import (Advert, ChannelMessage, ConsoleCommand, DirectMessage, Emit, Engine, Heard, Log,
-                                 Reply, Send, Silence, Tick, ConfigUpdate, parse_command)
+                                 Reply, Send, Sent, Silence, Tick, ConfigUpdate, parse_command)
 from meshcore_net.netconfig import NetConfig, example_json
 from meshcore_net.schedule import MINUTE
 
@@ -55,7 +55,10 @@ class Run:
         return [((t - T0) / MINUTE, a.text) for t, a in self.log if isinstance(a, Send)]
 
     def events(self, kind: str | None = None) -> list[Emit]:
-        return [a for _, a in self.log if isinstance(a, Emit) and (kind is None or a.type == kind)]
+        # A Send's record counts as emitted, as if the radio took it (the runner records it then).
+        out = [a if isinstance(a, Emit) else a.record for _, a in self.log
+               if isinstance(a, Emit) or (isinstance(a, Send) and a.record is not None)]
+        return [e for e in out if kind is None or e.type == kind]
 
     def replies(self) -> list[str]:
         return [a.text for _, a in self.log if isinstance(a, Reply)]
@@ -345,6 +348,17 @@ def test_a_quoted_command_opens_the_net():
     assert r.events("net.opened")[0].data["kind"] == "drill"
     assert r.replies() == ["Drill net open until 7:40 PM."]
     r.assert_valid()
+
+
+def test_the_stations_message_is_recorded_only_when_the_radio_reports_it_sent():
+    r = Run(config(occurrences=[]), now=T0)
+    operator(r)
+    out = r.do(DirectMessage(OP_PREFIX, "NET DRILL 10"))
+    (send,) = [a for a in out if isinstance(a, Send)]
+    assert not any(isinstance(a, Emit) and a.type == "net.message" for a in out)
+    assert send.record.type == "net.message" and send.record.data["kind"] == "bot"
+    assert send.record.data["text"] == send.text
+    assert r.engine.handle(Sent(send.record), T0 + 2000) == [send.record]
 
 
 def test_emergency_net_makes_no_announcements():

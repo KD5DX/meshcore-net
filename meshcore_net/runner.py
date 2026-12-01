@@ -42,7 +42,7 @@ from dataclasses import asdict
 from typing import Any
 
 from . import __version__
-from .engine import ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, Reply, Send, Silence, Tick
+from .engine import ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, Reply, Send, Sent, Silence, Tick
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
 from .radio import Radio, RadioStatus
@@ -102,8 +102,9 @@ def system_clock_synced() -> bool:
 
 class Transmitter:
     def __init__(self, radio, gap_s: float = SEND_GAP_S, hold_s: float = HOLD_WHILE_DOWN_S,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, on_sent: Callable[[Emit], None] | None = None):
         self.radio = radio
+        self.on_sent = on_sent  # told each channel message's record once the radio has taken it
         self.gap_s = gap_s
         self.hold_s = hold_s
         self.clock = clock
@@ -151,6 +152,8 @@ class Transmitter:
             if ok:
                 self.sent += 1
                 log.info("sent %s: %s", where, action.text)
+                if isinstance(action, Send) and action.record is not None and self.on_sent is not None:
+                    self.on_sent(action.record)
             else:
                 log.warning("not sent %s: %s (%s)", where, action.text,
                             self.radio.status.problem or "the node did not accept it")
@@ -176,7 +179,7 @@ class Station:
         self.delivery = Delivery(self.store, self.site, clock)
         self.radio = radio or Radio(cfg.radio, self.put, clock_synced=clock_synced, on_change=self._radio_changed)
         self.radio.on_change = self._radio_changed
-        self.tx = Transmitter(self.radio, gap_s=send_gap_s)
+        self.tx = Transmitter(self.radio, gap_s=send_gap_s, on_sent=lambda record: self.put(Sent(record)))
         self.queue: asyncio.Queue = asyncio.Queue()
         self.engine: Engine | None = None
         self.started = clock()
