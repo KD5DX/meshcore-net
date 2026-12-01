@@ -238,6 +238,9 @@ class Station:
         # The station's own page (panel.py), when config.toml turns it on. None otherwise, and
         # whenever it could not start: the station runs the same with or without it.
         self.panel: Any = None
+        if cfg.panel.on:
+            from .panel import Panel
+            self.panel = Panel(self, cfg.panel)
         self._panel_failures = 0
         self._panel_reported = -1e9
         self.queue: asyncio.Queue = asyncio.Queue()
@@ -511,6 +514,7 @@ class Station:
     async def start(self) -> list[asyncio.Task]:
         """Everything up to the moment the station is running; returns its tasks."""
         self.commit = self._source_commit()
+        await self._start_panel()  # first: it shows the station waiting for the website's settings
         cfg = await self._first_config()
         self.engine = Engine(self.cfg.station, cfg, now=self.now_ms(), state=self.store.load_state(),
                              node_name=self.store.get("node_name") or None)
@@ -526,6 +530,28 @@ class Station:
                  "delivery": self._deliver, "heartbeat": self._heartbeat, "config": self._poll_config,
                  "commands": self._poll_commands, "sleep": self.sleep.run}
         return [asyncio.create_task(self._supervise(name, loop), name=name) for name, loop in loops.items()]
+
+    async def _start_panel(self) -> None:
+        """Start the panel's server. One that cannot start (its port is taken, say) is logged,
+        and the station runs without it."""
+        if self.cfg.panel.enabled and self.cfg.panel.problem:
+            log.warning("the panel is off: %s (config.toml, [panel])", self.cfg.panel.problem)
+        if self.panel is None:
+            return
+        try:
+            await self.panel.start()
+        except Exception as e:  # noqa: BLE001
+            log.error("the panel could not start (%s: %s); the station runs without it", type(e).__name__, e)
+            self.panel = None
+
+    async def _stop_panel(self) -> None:
+        panel, self.panel = self.panel, None
+        if panel is None:
+            return
+        try:
+            await panel.stop()
+        except Exception:  # noqa: BLE001
+            log.exception("the panel did not stop cleanly")
 
     async def _supervise(self, name: str, loop: Callable[[], Any]) -> None:
         """Run one of the station's loops for as long as the station runs. A loop that fails is
@@ -558,7 +584,11 @@ class Station:
             self._main.cancel()
 
     async def run(self) -> None:
-        tasks = await self.start()
+        try:
+            tasks = await self.start()
+        except BaseException:
+            await self._stop_panel()
+            raise
         loop = asyncio.get_running_loop()
         self._main = asyncio.current_task()
         with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):  # not on Windows, or a thread
@@ -571,6 +601,7 @@ class Station:
             if hasattr(self._main, "uncancel"):
                 self._main.uncancel()
         finally:
+            await self._stop_panel()  # first: its requests read the store, which closes below
             with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
                 loop.remove_signal_handler(signal.SIGTERM)
             for t in tasks:
