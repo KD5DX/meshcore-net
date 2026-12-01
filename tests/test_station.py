@@ -194,7 +194,7 @@ def test_a_drill_commanded_on_the_channel_runs_from_open_to_close_and_reaches_th
         await until(lambda: radio.status.connected)
         drill(st)
         await until(lambda: radio.channel_sends)
-        assert radio.channel_sends[0][0].startswith("DRILL: ")      # the opening is the answer
+        assert radio.channel_sends[0][0].startswith("EMCOM EXERCISE ")      # the opening is the answer
         st.put(DirectMessage(OP_KEY[:12], "NET CLOSE"))             # a direct message runs nothing
         await until(lambda: radio.replies)
         assert radio.replies[0][1] == "Commands go on the #mcarc-test channel now: send !net help there."
@@ -374,7 +374,7 @@ def test_an_error_in_the_transmitter_or_a_loop_does_not_end_the_station(tmp_path
         command(station, "!net close", int(T0) + 2)
         await until(lambda: radio.channel_sends)
         first = radio.channel_sends[0][0]
-        assert first.startswith("DRILL: ") and "CLOSED" in first  # the opening raised; the closing went out
+        assert first.startswith("EMCOM EXERCISE ") and "CLOSED" in first  # the opening raised; the closing went out
         assert not any(task.done() for task in tasks)
         await stop(tasks)
     asyncio.run(t())
@@ -398,7 +398,7 @@ def test_a_message_the_node_refused_is_never_recorded_as_said(tmp_path, caplog):
         await stop(tasks)
     with caplog.at_level("WARNING", logger="meshcorenet"):
         asyncio.run(t())
-    assert any(r.getMessage().startswith("not sent on the channel: DRILL: ") for r in caplog.records)
+    assert any(r.getMessage().startswith("not sent on the channel: EMCOM EXERCISE ") for r in caplog.records)
 
 
 def test_the_transmitter_gives_up_on_a_message_held_too_long():
@@ -441,7 +441,7 @@ def test_a_console_command_from_the_website_opens_a_net_once_and_answers_the_web
         assert site.types().count("console.command") == 1 and site.types().count("net.opened") == 1
         done = next(e["data"] for e in site.stored.values() if e["type"] == "console.command")
         assert done["id"] == 7 and done["reply"].startswith("EmCom exercise open until")
-        assert radio.channel_sends[0][0].startswith("DRILL: ") and radio.replies == []
+        assert radio.channel_sends[0][0].startswith("EMCOM EXERCISE ") and radio.replies == []
         await until(lambda: site.heartbeats)
         assert site.heartbeats[-1]["commands"] is True
         await stop(tasks)

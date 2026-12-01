@@ -326,9 +326,9 @@ def test_drill_by_command_says_drill_every_time():
     r.say("AI5KC: !net qni AI5KC", T0 + 2 * MINUTE)
     r.until(T0 + 11 * MINUTE)
     texts = [t for _, t in r.sends()]
-    assert len(texts) == 2 and all("DRILL" in t for t in texts)  # 10 minutes is under the 30-minute cadence
-    assert texts[0] == "DRILL: EMERGENCY NET open until 7:40 PM. This is a drill. Emergency or priority traffic " \
-                       "first. Check in: !net qni CALL NAME CITY STATUS."
+    assert len(texts) == 2 and all("EMCOM EXERCISE" in t for t in texts)  # 10 minutes is under the 30-minute cadence
+    assert texts[0] == "EMCOM EXERCISE open until 7:40 PM, under emergency protocols. Emergency or priority " \
+                       "traffic first. Check in: !net qni CALL NAME CITY STATUS."
     opened = r.events("net.opened")[0].data
     assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
     assert "net_slug" not in opened
@@ -532,7 +532,7 @@ def test_close_stop_extend_rollcall_and_bad_commands_are_answered_on_the_channel
     ]
     assert [e.data["status"] for e in r.events("net.closed")] == ["closed_early", "stopped"]
     assert any(isinstance(a, Silence) for _, a in r.log)
-    assert [t for _, t in r.sends()][-1].startswith("DRILL: ")      # the drill's opening; STOP sent no closing
+    assert [t for _, t in r.sends()][-1].startswith("EMCOM EXERCISE ")      # the exercise's opening; STOP sent no closing
     assert all(len((BOT + ": " + t).encode()) <= 160 for _, t in r.answers())
     r.assert_valid()
 
@@ -970,7 +970,7 @@ def test_a_console_command_runs_like_a_channel_command_but_answers_the_website()
     r.do(ConsoleCommand(7, "NET DRILL 10", "kj5hst"), T0)
     opened = r.events("net.opened")[0].data
     assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
-    assert r.sends()[0][1].startswith("DRILL: ")
+    assert r.sends()[0][1].startswith("EMCOM EXERCISE ")
     assert r.replies() == [] and r.answers() == []  # nothing goes back over the radio
     assert [e.data for e in r.events("console.command")] == [
         {"id": 7, "by": "KJ5HST", "text": "NET DRILL 10", "reply": "EmCom exercise open until 7:40 PM.", "accepted": True}]

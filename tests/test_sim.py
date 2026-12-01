@@ -67,7 +67,7 @@ def test_drill_exercises_the_commands_on_the_channel():
     kinds = [m["kind"] for m in events_of(result, "net.message")]
     assert kinds == ["bot", "checkin", "checkin", "comment", "bot", "bot"]   # traffic yes, commands never
     # The 19:30 announcement waits a quiet minute after the 19:29:40 traffic.
-    assert any(line.startswith("19:30:40  >> KD5DX NetBot: DRILL: EMERGENCY NET until") for line in result.transcript)
+    assert any(line.startswith("19:30:40  >> KD5DX NetBot: EMCOM EXERCISE until") for line in result.transcript)
     answers = [line.split(">> KD5DX NetBot: ", 1)[1] for line in result.transcript if ">> KD5DX NetBot: @" in line]
     assert answers == [
         "@AI5KC No net open. None scheduled.",
@@ -116,7 +116,7 @@ def test_cli_writes_the_fixture_and_checks_its_input(tmp_path, capsys):
     assert out.read_text() == GOLDEN.read_text()
     assert "all valid under contract v1" in capsys.readouterr().err
     assert main(["simulate", "drill"]) == 0
-    assert "DRILL: EMERGENCY NET open until" in capsys.readouterr().out
+    assert "EMCOM EXERCISE open until" in capsys.readouterr().out
     assert main(["simulate", "--station", "Bad Station!"]) == 2
 
 

@@ -20,7 +20,7 @@ def test_the_designs_measured_sizes():
     o = render(EXAMPLE_WORDING["open"]["open"], VALUES, sender=BOT)
     assert channel_bytes(BOT, o) == 116
     e = render(EXAMPLE_WORDING["emergency"]["open"], VALUES, sender=BOT)
-    assert channel_bytes(BOT, e) == 149
+    assert channel_bytes(BOT, e) == 153
     # Drill and emergency wording has no list and no link to drop, so it must fit as written.
     for kind in ("drill", "emergency"):
         for part, template in EXAMPLE_WORDING[kind].items():
