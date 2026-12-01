@@ -27,6 +27,7 @@ def test_parses_the_contract_example():
     (occ,) = cfg.occurrences
     assert (occ.opens_at, occ.closes_at, occ.until_local) == (1796693400000, 1796697000000, "8:30 PM")
     assert cfg.node_name == "KD5DX NetBot"
+    assert cfg.station == "kd5dx-1"
 
 
 def test_example_and_ordering():
@@ -44,6 +45,11 @@ def test_the_emergency_list_is_upper_cased_and_optional_for_an_older_website():
     older = example_json()
     del older["emergency_operators"]
     assert NetConfig.parse(older).emergency_operators is None
+
+
+def test_the_station_id_is_optional_for_an_older_website():
+    assert NetConfig.parse(example_json(station="kd5dx-2")).station == "kd5dx-2"
+    assert NetConfig.parse(example_json()).station is None
 
 
 def broken(path: str, value) -> dict:
@@ -76,8 +82,13 @@ def broken(path: str, value) -> dict:
     ("emergency_operators", ["N0CALL", 7], "config.emergency_operators: must be a list of strings"),
     ("emergency_operators", "N0CALL", "config.emergency_operators: must be list"),
     ("emergency_operators", [], "config.emergency_operators: must name at least one callsign"),
+    ("station", 7, "config.station: must be str"),
+    ("station", None, None),
 ])
 def test_refuses_a_broken_config(path, value, message):
+    if message is None:  # an optional field left out is not broken
+        NetConfig.parse(broken(path, value))
+        return
     with pytest.raises(ConfigError, match=re.escape(message)):
         NetConfig.parse(broken(path, value))
 

@@ -5,16 +5,18 @@ in order when it returns, and the cached config when the website cannot be reach
 
 import asyncio
 import json
+import subprocess
 
 import pytest
 
 from meshcore_net import runner as runner_mod
 from meshcore_net import site as site_mod
 from meshcore_net.engine import Advert, ChannelMessage, DirectMessage, Reply, Send
+from meshcore_net.hostsleep import SleepWatch
 from meshcore_net.localconfig import LocalConfig
 from meshcore_net.netconfig import example_json
 from meshcore_net.radio import RadioSettings, RadioStatus
-from meshcore_net.runner import Station, Transmitter
+from meshcore_net.runner import Station, Transmitter, source_commit, span
 from meshcore_net.site import Answer
 from meshcore_net.store import Store
 
@@ -38,6 +40,7 @@ class FakeSite:
         self.station = STATION
         self.down = False
         self.raise_next = 0  # heartbeats that raise
+        self.refuse = False  # answer as a website that does not know this station's key
         self.stored: dict[int, dict] = {}
         self.heartbeats: list[dict] = []
         self.config_body = example_json([], channel="#mcarc-test")
@@ -67,6 +70,8 @@ class FakeSite:
             raise RuntimeError("the heartbeat broke")
         if self.down:
             return Answer(0, error="unreachable")
+        if self.refuse:
+            return Answer(401, {"error": "unauthorized", "reason": "unknown-key"})
         self.heartbeats.append(body)
         return Answer(204)
 
@@ -87,9 +92,10 @@ class FakeSite:
 
 
 class FakeRadio:
-    def __init__(self, name: str = BOT):
+    def __init__(self, name: str = BOT, slot: int | None = 1, problem: str | None = None):
         self.status = RadioStatus(transport="ble")
         self.name = name
+        self.slot, self.problem = slot, problem
         self.channel = None
         self.channel_sends: list[tuple[str, int]] = []
         self.replies: list[tuple[str, str]] = []
@@ -101,7 +107,8 @@ class FakeRadio:
         self.channel = name
 
     async def run(self):
-        self.status.connected, self.status.node_name, self.status.channel_slot = True, self.name, 1
+        self.status.connected, self.status.node_name, self.status.channel_slot = True, self.name, self.slot
+        self.status.problem = self.problem
         self.on_change(self.status)
         await asyncio.Event().wait()
 
@@ -125,11 +132,22 @@ def local(tmp_path) -> LocalConfig:
                        radio=RadioSettings(transport="ble"), key_file=tmp_path / "station.key")
 
 
-def make(tmp_path, clock, site=None, radio=None, store=None) -> Station:
+def make(tmp_path, clock, site=None, radio=None, store=None, **kw) -> Station:
+    kw = {"heartbeat_s": 0.05, "commit": lambda: "abc1234", **kw}
     return Station(local(tmp_path), store=store or Store(tmp_path / "station.db"), site=site or FakeSite(),
                    radio=radio or FakeRadio(), clock=clock, clock_synced=lambda: True, tick_s=0.005,
-                   config_poll_s=0.05, heartbeat_s=0.05, send_gap_s=0, commands_poll_s=0.01,
-                   commands_backoff_s=0.5)
+                   config_poll_s=0.05, send_gap_s=0, commands_poll_s=0.01, commands_backoff_s=0.5, **kw)
+
+
+class SleepClocks:
+    """A clock that counts time asleep and one that does not, for a SleepWatch."""
+
+    def __init__(self):
+        self.counting, self.not_counting = 1000.0, 1000.0
+
+    def watch(self, wall) -> SleepWatch:
+        return SleepWatch(with_sleep=lambda: self.counting, without_sleep=lambda: self.not_counting, wall=wall,
+                          check_s=0.005)
 
 
 async def until(cond, timeout=3.0):
@@ -429,3 +447,140 @@ def test_a_website_without_the_console_is_asked_only_every_few_minutes(tmp_path)
         assert site.command_polls == 1
         await stop(tasks)
     asyncio.run(t())
+
+
+def test_the_heartbeat_says_what_the_station_cannot_do(tmp_path):
+    """Contract 1.2: the channel, the radio's problem, the commit and settings it runs, the sleeps."""
+    async def t():
+        problem = "the node has no channel '#mcarc-test'"
+        site, radio = FakeSite(), FakeRadio(slot=None, problem=problem)
+        st = make(tmp_path, Clock(), site, radio)
+        tasks = await st.start()
+        await until(lambda: site.heartbeats and site.heartbeats[-1]["radio"]["connected"])
+        beat = site.heartbeats[-1]
+        assert beat["radio"]["channel_found"] is False and "channel_slot" not in beat["radio"]
+        assert beat["radio"]["problem"] == problem
+        assert beat["commit"] == "abc1234"
+        assert beat["config_etag"] == st.store.get("config_etag") and beat["config_etag"].startswith('W/"')
+        assert beat["host"] == {"sleeps": 0, "asleep_s": 0}
+        status = json.loads(st.cfg.status_file.read_text())
+        assert (status["commit"], status["config_etag"], status["host"]) == (
+            "abc1234", beat["config_etag"], {"sleeps": 0, "asleep_s": 0})
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_radio_with_the_channel_reports_its_slot_and_no_problem(tmp_path):
+    async def t():
+        site = FakeSite()
+        st = make(tmp_path, Clock(), site, FakeRadio(slot=3), commit=lambda: None)
+        tasks = await st.start()
+        await until(lambda: site.heartbeats and site.heartbeats[-1]["radio"]["connected"])
+        beat = site.heartbeats[-1]
+        assert (beat["radio"]["channel_found"], beat["radio"]["channel_slot"], beat["radio"]["problem"]) == (
+            True, 3, None)
+        assert "commit" not in beat  # an installed copy, or git could not say
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_sleep_is_logged_and_the_website_told_at_once(tmp_path, caplog):
+    async def t():
+        clock, site, clocks = Clock(), FakeSite(), SleepClocks()
+        st = make(tmp_path, clock, site, heartbeat_s=60, sleep_watch=clocks.watch(clock))
+        tasks = await st.start()
+        await until(lambda: site.heartbeats)
+        before = len(site.heartbeats)
+        clock.t += 125
+        clocks.counting += 125  # asleep: only the clock that counts sleep moved
+        await until(lambda: len(site.heartbeats) > before)  # not 60 s later: now
+        host = site.heartbeats[-1]["host"]
+        assert (host["sleeps"], host["asleep_s"], host["last_sleep_s"]) == (1, 125, 125)
+        assert host["last_sleep_at"] == int((T0 + 125 - 125) * 1000)
+        assert json.loads(st.cfg.status_file.read_text())["host"] == host
+        told = len(site.heartbeats)
+        await asyncio.sleep(0.2)  # and then back to the usual pace, not a heartbeat on every turn
+        assert len(site.heartbeats) == told
+        await stop(tasks)
+    with caplog.at_level("WARNING", logger="meshcorenet"):
+        asyncio.run(t())
+    said = [r.getMessage() for r in caplog.records if "asleep" in r.getMessage()]
+    assert len(said) == 1 and said[0].startswith("the computer was asleep for 2 min 05 s, from about ")
+
+
+def test_a_website_that_refuses_the_station_is_not_internet_ok(tmp_path):
+    """NET STATUS used to say "internet ok" while every heartbeat and event was refused."""
+    async def t():
+        site = FakeSite()
+        site.refuse = True
+        st = make(tmp_path, Clock(), site)
+        tasks = await st.start()
+        await until(lambda: st.engine.health.internet == "refused by the website")
+        site.refuse = False
+        await until(lambda: st.engine.health.internet == "ok")
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_config_for_another_station_id_is_logged(tmp_path, caplog):
+    async def t():
+        site = FakeSite()
+        site.config_body = example_json([], channel="#mcarc-test", station="kd5dx-2")
+        st = make(tmp_path, Clock(), site)
+        tasks = await st.start()
+        await stop(tasks)
+    with caplog.at_level("ERROR", logger="meshcorenet"):
+        asyncio.run(t())
+    assert any("knows this station's credential as 'kd5dx-2', but config.toml says station = 'kd5dx-test'"
+               in r.getMessage() for r in caplog.records)
+
+
+def test_a_config_for_this_station_or_from_an_older_website_is_not_logged(tmp_path, caplog):
+    async def t():
+        for body in (example_json([], channel="#mcarc-test", station=STATION),
+                     example_json([], channel="#mcarc-test")):
+            site = FakeSite()
+            site.config_body = body
+            st = make(tmp_path, Clock(), site, store=Store(tmp_path / f"{len(body)}.db"))
+            await stop(await st.start())
+    with caplog.at_level("ERROR", logger="meshcorenet"):
+        asyncio.run(t())
+    assert not any("credential as" in r.getMessage() for r in caplog.records)
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def test_the_commit_is_read_from_the_checkout_the_code_runs_from(tmp_path):
+    repo = tmp_path / "checkout"
+    (repo / "meshcore_net").mkdir(parents=True)
+    (repo / "meshcore_net" / "x.py").write_text("x = 1\n")
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "x")
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=7", "HEAD"], capture_output=True,
+                         text=True).stdout.strip()
+    assert source_commit(repo / "meshcore_net") == sha
+    (repo / "meshcore_net" / "x.py").write_text("x = 2\n")
+    assert source_commit(repo / "meshcore_net") == f"{sha}-dirty"
+    (repo / "notes.txt").write_text("untracked files are not local changes to the code\n")
+    git(repo, "checkout", "-q", "--", "meshcore_net/x.py")
+    assert source_commit(repo / "meshcore_net") == sha
+
+
+def test_an_installed_copy_reports_no_commit(tmp_path):
+    repo = tmp_path / "project"
+    pkg = repo / ".venv" / "lib" / "site-packages" / "meshcore_net"
+    pkg.mkdir(parents=True)
+    (repo / "README").write_text("a project that installed MeshCoreNet into its own venv\n")
+    git(repo, "init", "-q")
+    git(repo, "add", "README")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "x")
+    assert source_commit(pkg) is None  # inside a checkout with a HEAD, but not the checkout's own package
+    assert source_commit(tmp_path / "nowhere") is None
+
+
+def test_spans_read_as_a_person_would_say_them():
+    assert [span(s) for s in (0, 45, 125, 3599, 31_140)] == ["0 s", "45 s", "2 min 05 s", "59 min 59 s",
+                                                              "8 h 39 min"]
