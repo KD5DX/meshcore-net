@@ -39,7 +39,7 @@ from .auth import NOT_AN_OPERATOR, operator_call
 from .checkin import (QUOTES, callsigns, find_grid, has_position, identify, is_checkin, location, message_id,
                       split_sender)
 from .contract import EPOCH_MS_MAX, EPOCH_MS_MIN
-from .netconfig import NetConfig, Occurrence
+from .netconfig import Announcements, NetConfig, Occurrence
 from .paths import FORWARDING_TYPES, Node, resolve
 from .schedule import MINUTE
 
@@ -48,6 +48,11 @@ DEFAULT_MINUTES = 60
 MAX_MINUTES = 12 * 60
 STALE_CLOSE = 5 * MINUTE  # back more than this after a net's close time: close it without a message
 ANNOUNCE_LATENESS = MINUTE  # an announcement overdue by more than this (the station was down) is skipped
+# Drill and emergency nets announce on their own cadence, with no cap on the count, and an
+# announcement waits until the channel has been quiet this long, so the station never talks
+# over traffic. It waits up to half the cadence; then that one is skipped.
+EMCOMM_KINDS = ("drill", "emergency")
+QUIET_BEFORE_ANNOUNCE = MINUTE
 NODE_REFRESH = 24 * 60 * MINUTE  # an unchanged repeater is published again once a day
 HANDLED_KEEP = 35 * 24 * 60 * MINUTE
 CONSOLE_KEEP = 200  # console command ids remembered, so a command the website hands out twice runs once
@@ -334,26 +339,38 @@ class Engine:
 
     def _announce(self, now: int) -> list[Action]:
         net = self.net
-        if net["kind"] == "emergency":
+        template = self._wording().announce
+        if not template:  # an emergency net, from a website older than contract 1.4
             return []
         ann = self.config.announcements
-        times = schedule.announcement_times(net["opened_at"], net["closes_at"], ann)
+        cadence = ann.emergency_every_minutes if net["kind"] in EMCOMM_KINDS else None
+        if cadence:
+            every = Announcements(mode="every", count=None, every_minutes=cadence, include_new=ann.include_new)
+            times = schedule.announcement_times(net["opened_at"], net["closes_at"], every, capped=False)
+        else:
+            times = schedule.announcement_times(net["opened_at"], net["closes_at"], ann)
         last = net["last_announce_at"] or net["opened_at"]
         due = [t for t in times if last < t <= now]
         if not due:
             return []
+        lateness = cadence * MINUTE // 2 if cadence else ANNOUNCE_LATENESS
+        if cadence:
+            heard = net.get("last_heard_at")
+            if heard is not None and now - heard < QUIET_BEFORE_ANNOUNCE and now - due[-1] <= lateness:
+                return []  # traffic is flowing: wait for a quiet minute, and try again on the next tick
         net["last_announce_at"] = due[-1]
-        if ann.mode == "count" and net["announced"] >= (ann.count or 0):
+        if not cadence and ann.mode == "count" and net["announced"] >= (ann.count or 0):
             return []
-        if net["sent"] >= schedule.CHANNEL_MESSAGES_MAX - 1:  # the closing always has room
+        if not cadence and net["sent"] >= schedule.CHANNEL_MESSAGES_MAX - 1:  # the closing always has room
             return [Log("warning", f"net {net['id']}: {schedule.CHANNEL_MESSAGES_MAX} channel messages; "
                                    "no more announcements")]
-        if now - due[-1] > ANNOUNCE_LATENESS:
-            return [Log("info", f"net {net['id']}: skipped an announcement due {(now - due[-1]) // 1000} s ago")]
+        if now - due[-1] > lateness:
+            why = "the channel was never quiet for a minute" if cadence else "the station was not running"
+            return [Log("info", f"net {net['id']}: skipped an announcement due {(now - due[-1]) // 1000} s ago: {why}")]
         net["announced"] += 1
         new = [c["station"] for c in self._visible(net["checkins"][net["new_from"]:])]
         net["new_from"] = len(net["checkins"])
-        return self._say(now, self._wording().announce, {"new": new if ann.include_new else []})
+        return self._say(now, template, {"new": new if ann.include_new else []})
 
     # ---- opening and closing ----------------------------------------------------------------
 
@@ -362,7 +379,7 @@ class Engine:
         return {"id": nid, "kind": kind, "title": title, "net_slug": net_slug, "date": date, "opens_at": opens_at,
                 "closes_at": closes_at, "opened_at": now, "opened_by": opened_by, "until": until,
                 "checkins": [], "seen": [], "unpublished": [], "heard": [], "locs": {},
-                "announced": 0, "last_announce_at": None, "new_from": 0, "sent": 0}
+                "announced": 0, "last_announce_at": None, "new_from": 0, "sent": 0, "last_heard_at": None}
 
     def _open(self, net: dict, now: int) -> list[Action]:
         self.s["net"] = net
@@ -441,6 +458,8 @@ class Engine:
         sender, body = split_sender(m.text)
         if sender == self.node_name:
             return []
+        if self.net:
+            self.net["last_heard_at"] = now  # anything said, a command included, is traffic to wait for
         verb, arg = parse_command(body, bang=True)
         if verb is not None and verb != "QNI":
             return self._channel_command(m, sender, body, verb, arg, now)
@@ -462,7 +481,7 @@ class Engine:
             net["locs"][mid] = [loc["lat"], loc["lon"]]
         if kind == "checkin":
             net["checkins"].append({"station": station, "sender": sender, "at": now, "msg": mid})
-        elif not self.config.publish_messages:
+        elif not self.config.publish_messages and net["kind"] not in self.config.publish_all:
             net["unpublished"].append(mid)
             return []
         return [Emit("net.message", now, {"net": net["id"], "msg": mid, "sender": (sender or "?")[:100],
@@ -599,17 +618,21 @@ class Engine:
 
         ``limited`` (questions and refusals): once per sender per command word a minute; a
         repeat inside the minute is skipped, and the answer it already had is on the channel.
-        Every answer counts toward at most 6 a minute, all senders together. The request that
-        finds them used up gets ONE busy notice, so whoever asked learns why there is no
-        answer; after that, nothing until an answer goes out again. Either way the command
-        itself has already run, and the log says what was skipped. An answer is not part of a
-        net's record: no ``net.message``, and its copies heard back are not published either."""
+        They get at most 6 answers a minute, all senders together. The request that finds them
+        used up gets ONE busy notice, so whoever asked learns why there is no answer; after
+        that, nothing until a limited answer goes out again. Either way the command itself has
+        already run, and the log says what was skipped.
+
+        Not limited: the confirmation of an accepted control command (extend, close, …). Net
+        control must always learn that it worked, so a rush of questions cannot crowd it out;
+        it still counts toward the 6. An answer is not part of a net's record: no
+        ``net.message``, and its copies heard back are not published either."""
         key = f"{sender.lower()}|{verb}"
         if limited and not self._due(key, now):
             return [Log("info", f"not answered on the channel: {sender!r} asked {verb} again within a minute")]
         recent = [t for t in self.s["answers"] if now - t < ANSWER_WINDOW]
         self.s["answers"] = recent
-        if len(recent) >= ANSWERS_MAX:
+        if limited and len(recent) >= ANSWERS_MAX:
             if self.s["busy"]:
                 return [Log("warning", f"not answered on the channel: {ANSWERS_MAX} answers in the last minute "
                                        f"already, and the busy notice has gone ({sender!r}, {verb})")]
@@ -622,7 +645,8 @@ class Engine:
             if limited:
                 self.s["answered"][key] = now
             self.s["answers"].append(now)
-            self.s["busy"] = False
+            if limited:  # a control confirmation sent past the cap leaves the rush's notice spent
+                self.s["busy"] = False
         return out
 
     def _say_answer(self, who: str, template: str, verb: str, now: int, *, values: dict | None = None,

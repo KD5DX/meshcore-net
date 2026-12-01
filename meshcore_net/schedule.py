@@ -29,12 +29,13 @@ def net_id(station: str, opens_at: int) -> str:
     return f"{station}:{int(opens_at)}"
 
 
-def announcement_times(start: int, closes_at: int, ann: Announcements) -> list[int]:
+def announcement_times(start: int, closes_at: int, ann: Announcements, *, capped: bool = True) -> list[int]:
     """When to announce in a net that opened at ``start`` and closes at ``closes_at``.
 
     ``count`` mode spaces that many evenly across the window; ``every`` mode announces each N
     minutes. Either way an announcement comes at least 3 minutes after the one before (or
-    the opening), never in the last 2 minutes, and there are at most 10.
+    the opening), never in the last 2 minutes, and there are at most 10, unless ``capped`` is
+    false: a drill or emergency net's own cadence bounds its airtime, and it may run 12 hours.
     """
     if ann.mode == "count":
         n = max(0, min(ann.count or 0, ANNOUNCEMENTS_MAX))
@@ -44,7 +45,7 @@ def announcement_times(start: int, closes_at: int, ann: Announcements) -> list[i
         step = max(ann.every_minutes or 0, ANNOUNCE_MIN_GAP // MINUTE) * MINUTE
         candidates = []
         t = start + step
-        while t <= closes_at - QUIET_BEFORE_CLOSE and len(candidates) < ANNOUNCEMENTS_MAX:
+        while t <= closes_at - QUIET_BEFORE_CLOSE and (not capped or len(candidates) < ANNOUNCEMENTS_MAX):
             candidates.append(t)
             t += step
     out: list[int] = []
@@ -53,7 +54,7 @@ def announcement_times(start: int, closes_at: int, ann: Announcements) -> list[i
         if t <= closes_at - QUIET_BEFORE_CLOSE and t - prev >= ANNOUNCE_MIN_GAP:
             out.append(t)
             prev = t
-    return out[:ANNOUNCEMENTS_MAX]
+    return out[:ANNOUNCEMENTS_MAX] if capped else out
 
 
 def decide(occ: Occurrence, now: int, *, busy: bool, clock_synced: bool, since: int) -> str | None:
