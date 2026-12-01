@@ -12,7 +12,11 @@ TAG = "#MCARCNET"
 # ---- check-in rule (design §6.4, D3/D19) ------------------------------------------------
 
 @pytest.mark.parametrize("body", [
-    "KJ5HST Terrell Castroville EL09 #MCARCNET",
+    "!net qni KJ5HST Terrell Mico",      # what is taught
+    "!NET QNI",
+    "  !net   qni GED-1 George",
+    "“!net qni KJ5HST Terrell Mico”",    # copied with its quote marks
+    "KJ5HST Terrell Castroville EL09 #MCARCNET",     # the older forms still count
     "QNI KJ5HST Terrell Castroville",
     "qni GED-1 George",
     "  QNI",
@@ -29,6 +33,10 @@ def test_checkins(body):
     "GN, George.",
     "will QNI later",                  # QNI must start the message
     "QNIX",
+    "!net qnix",
+    "!net status QNI",                 # a command, not a check-in
+    "say !net qni later",              # it must start the message
+    "net qni KJ5HST",                  # on the channel only "!net" is the station's word
     "N0CALL #MCARCNETS",               # whole word only
     "N0CALL x#MCARCNET",
     "N0CALL #MCARC",
@@ -60,6 +68,9 @@ def test_blank_tag_leaves_only_qni():
     ("qni kj5hst", "phone", "KJ5HST"),                           # upper-cased
     ("QNI", "", "unknown"),
     ("QNI W5ABC Pat, on my phone", "KJ5HST_COMP1", "W5ABC"),     # the message wins over the node name
+    ("!net qni KJ5HST Terrell Mico", "phone", "KJ5HST"),
+    ("!net qni", "KJ5HST (Terrell)", "KJ5HST"),                  # nothing after it: the node name
+    ("!net qni Alex Castroville", "GED-1", "GED-1"),
 ])
 def test_identify(body, sender, expected):
     assert identify(body, sender) == expected
@@ -67,6 +78,7 @@ def test_identify(body, sender, expected):
 
 def test_grids_and_qni_are_not_callsigns():
     assert callsigns("QNI EL09oj EM29 FN31pr #MCARCNET") == []
+    assert callsigns("!net qni") == []
     assert callsigns("KD5DX NetBot and W5ABC") == ["KD5DX", "W5ABC"]
 
 
