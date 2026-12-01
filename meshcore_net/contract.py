@@ -310,6 +310,7 @@ def _console_command(f: _Fields, station: str) -> None:
     f.text("by", **CALL)
     f.text("text", max=500, min=0)
     f.text("reply", max=1000, min=0)
+    f.flag("accepted", optional=True)  # contract 1.1; optional, as the website reads it
 
 
 READERS: dict[str, Callable[[_Fields, str], None]] = {

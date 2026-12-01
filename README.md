@@ -13,7 +13,9 @@ reports it to the club's website as it happens.
   can show which repeaters carried every check-in.
 - **Operators** command it by direct message: `NET OPEN`, `NET DRILL`, `NET EMERGENCY`
   (`[minutes]`), `NET EXTEND <min>`, `NET CLOSE`, `NET STOP`, `NET ROLLCALL`, `NET STATUS`,
-  `NET HELP`. The website lists who may.
+  `NET HELP`. The website lists who may: every member, except that an emergency net, to
+  open it and to extend, close or stop it, takes a callsign on the website's emergency net
+  control list.
 - **Or from the club's website:** officers who can edit the website get a net console there
   with the same commands. The station asks the website for them every 10 seconds and runs
   each one exactly as it would a direct message; a command not picked up within 2 minutes
