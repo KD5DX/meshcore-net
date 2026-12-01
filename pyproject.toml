@@ -33,5 +33,10 @@ Homepage = "https://github.com/KD5DX/meshcore-net"
 [tool.setuptools.packages.find]
 include = ["meshcore_net*"]
 
+# The panel's page, stylesheet and script are not Python, so without this a wheel (and so
+# `uv tool install`) would ship the panel with nothing to serve.
+[tool.setuptools.package-data]
+meshcore_net = ["panel_static/*", "panel_static/**/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
