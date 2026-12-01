@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +20,7 @@ from meshcore_net.localconfig import LocalConfig
 from meshcore_net.netconfig import example_json
 from meshcore_net.radio import RadioSettings, RadioStatus
 from meshcore_net.runner import Station, Transmitter, source_commit, span
-from meshcore_net.site import Answer
+from meshcore_net.site import Answer, Site
 from meshcore_net.store import Store
 
 STATION = "kd5dx-test"
@@ -615,3 +616,79 @@ def test_cancelling_the_station_still_leaves_a_last_status(tmp_path):
             await run
         assert json.loads(st.cfg.status_file.read_text())["stopped_at"] is not None
     asyncio.run(t())
+
+
+class WireSite(FakeSite):
+    """A FakeSite that also keeps each heartbeat exactly as the real Site would send it."""
+
+    def __init__(self):
+        super().__init__()
+        self.wire: list[dict] = []
+
+    async def heartbeat(self, body):
+        real = Site("http://localhost:4321", STATION, token="t" * 16)
+
+        async def call(method, endpoint, sent=None, **kw):
+            self.wire.append(sent)
+            return Answer(204)
+        real.call = call
+        await real.heartbeat(body)
+        return await super().heartbeat(body)
+
+
+def website_heartbeats(mcarc: Path, bodies: list[dict], tmp: Path) -> list:
+    """The website's own checkHeartbeat (bundled from TypeScript with esbuild) on each body:
+    the kept value when it accepts one, its problems when it does not."""
+    subprocess.run([str(mcarc / "node_modules/.bin/esbuild"), str(mcarc / "src/utils/mesh-contract.ts"), "--bundle",
+                    "--format=esm", f"--outfile={tmp / 'contract.mjs'}", "--log-level=warning"], check=True)
+    (tmp / "run.mjs").write_text(
+        "import { checkHeartbeat } from './contract.mjs';\n"
+        "let s = ''; process.stdin.on('data', (d) => (s += d)); process.stdin.on('end', () => {\n"
+        f"  const out = JSON.parse(s).map((b) => {{ const r = checkHeartbeat(b, {json.dumps(STATION)});"
+        " return r.ok ? { ok: r.value } : { problems: r.problems }; });\n"
+        "  process.stdout.write(JSON.stringify(out)); });\n")
+    done = subprocess.run(["node", str(tmp / "run.mjs")], input=json.dumps(bodies), capture_output=True, text=True,
+                          check=True)
+    return json.loads(done.stdout)
+
+
+MCARC_DIR = os.environ.get("MCARC_DIR")
+
+
+@pytest.mark.skipif(not MCARC_DIR, reason="set MCARC_DIR to a KD5DX/mcarc checkout with node_modules to compare "
+                                          "with the website's check")
+def test_the_websites_own_check_accepts_real_heartbeats_and_keeps_every_new_field(tmp_path):
+    """A heartbeat the website refuses counts as the website being down, so a field the two
+    disagree about would show a healthy station as offline."""
+    async def wire(radio, sleep_s, n):
+        clock, site, clocks = Clock(), WireSite(), SleepClocks()
+        home = tmp_path / str(n)
+        home.mkdir()
+        st = make(home, clock, site, radio, sleep_watch=clocks.watch(clock))
+        tasks = await st.start()
+        await until(lambda: site.heartbeats and site.heartbeats[-1]["radio"]["connected"])
+        if sleep_s:
+            clock.t += sleep_s
+            clocks.counting += sleep_s
+            await until(lambda: site.heartbeats[-1]["host"]["sleeps"] == 1)
+        await stop(tasks)
+        return site.wire[-1]
+
+    async def bodies():
+        return [await wire(FakeRadio(slot=None, problem="the node has no channel 'MCARC' " + "x" * 300), 125, 0),
+                await wire(FakeRadio(slot=3), 0, 1)]
+
+    sent = asyncio.run(bodies())
+    kept = website_heartbeats(Path(MCARC_DIR), sent, tmp_path)
+    for body, answer in zip(sent, kept):
+        assert "ok" in answer, answer
+        value = answer["ok"]
+        for key in ("commit", "config_etag"):
+            assert value[key] == body[key], key
+        assert value["host"] == {"last_sleep_at": None, "last_sleep_s": None, **body["host"]}  # absent is null there
+        for key in ("connected", "channel_found", "problem"):
+            assert value["radio"][key] == body["radio"][key], key
+        assert value["radio"]["channel_slot"] == body["radio"].get("channel_slot")
+    assert kept[0]["ok"]["host"]["last_sleep_s"] == 125 and kept[0]["ok"]["radio"]["channel_found"] is False
+    assert len(kept[0]["ok"]["radio"]["problem"]) == 200  # cut to the contract's limit, not refused
+    assert kept[1]["ok"]["radio"]["channel_slot"] == 3 and kept[1]["ok"]["host"]["last_sleep_at"] is None
