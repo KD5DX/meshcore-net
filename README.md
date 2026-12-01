@@ -12,13 +12,17 @@ reports it to the club's website as it happens.
 - **Paths:** the station decrypts the copies of each message its node hears, so the website
   can show which repeaters carried every check-in.
 - **What it reports:** check-ins and its own messages always; everything else said on the
-  channel during a net when the club publishes it. In a **drill or an emergency net** it
-  reports everything said, whatever that setting says (the club's choice, sent in the
-  config): there the traffic is the record. A drill rehearses the emergency net.
+  channel during a net when the club publishes it. In an **EmCom exercise or an emergency
+  net** it reports everything said, whatever that setting says (the club's choice, sent in
+  the config): there the traffic is the record. An EmCom exercise rehearses the emergency
+  net; the contract calls it a `drill`.
 - **Commands go on the net channel too**, starting with `!net`:
   - anyone may ask: `!net help`, `!net status`, `!net rollcall`;
-  - a member runs a net: `!net open`, `!net drill` or `!net emergency` (`[minutes]`),
-    `!net extend <min>`, `!net close`, `!net stop`.
+  - a member runs a net: `!net open`, `!net exercise` or `!net emergency` (`[minutes]`),
+    `!net extend <min>`, `!net close`, `!net stop`. `!net drill` still opens an exercise.
+  - During an emergency net or an exercise, `help` and `status` say so first, to everyone:
+    the net runs under emergency protocols, and whoever needs help says what, where and how
+    many.
 
   The station reads the callsign from the sender's node name, so a member's node name must
   include their callsign. The website lists the members, and an emergency net (to open it,
@@ -35,7 +39,7 @@ reports it to the club's website as it happens.
   a restart in the middle of a net resumes it silently.
 - **It speaks rarely:** an opening, the announcements the club sets, and a closing. At least
   3 minutes between announcements, at most 12 messages per net, and nothing over MeshCore's
-  160-byte limit. A drill or an emergency net announces on its own cadence for as long as it
+  160-byte limit. An exercise or an emergency net announces on its own cadence for as long as it
   runs (every 30 minutes at mcarc.org), asking that the channel be kept for emergency and
   priority traffic, and each announcement waits for a quiet minute so it never talks over
   traffic. It answers commands on the channel (`@KJ5HST Extended: open until 8:45 PM.`), but

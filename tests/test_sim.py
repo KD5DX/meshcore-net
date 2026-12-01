@@ -56,7 +56,7 @@ def test_net1_carries_net1s_results():
 def test_drill_exercises_the_commands_on_the_channel():
     result = run(drill())
     commands = [(c["from_call"], c["text"], c["accepted"]) for c in events_of(result, "command")]
-    assert commands == [("KJ5HST", "!net drill 40", True), ("W5XYZ", "!net stop", False),
+    assert commands == [("KJ5HST", "!net exercise 40", True), ("W5XYZ", "!net stop", False),
                         ("W5XYZ", "!net status", True), ("KJ5HST", "!net extend 5", True),
                         ("KJ5HST", "!net rollcall", True)]
     assert events_of(result, "operator.pinned") == []

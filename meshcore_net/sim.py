@@ -12,9 +12,10 @@ report, docs/net-0001/07-report-tables.png); the times are moved into Monday's s
 opening asks for it (v0.1 counted any first message). Repeater positions are approximate,
 read off the report's map. Nothing here is a recording: net #1's packets were not kept.
 
-``drill`` runs a drill commanded on the channel (``!net drill 10``): a check-in before it
-opens, a stop refused to someone who is not a member, a status anyone may ask, an extension
-the mesh delivers twice (it runs once), a roll call, and a check-in the older way.
+``drill`` runs an EmCom exercise commanded on the channel (``!net exercise 40``): a check-in
+before it opens, a stop refused to someone who is not a member, a status anyone may ask, an
+extension the mesh delivers twice (it runs once), a roll call, a check-in the older way, and
+traffic just before the 30-minute announcement.
 """
 
 from __future__ import annotations
@@ -129,10 +130,10 @@ OPERATOR_KEY = node_key("a1b2c3d4e5f6", "KJ5HST Terrell")
 
 
 def drill() -> Scenario:
-    """A drill commanded on the channel: a check-in before it opens, a refused stop from
+    """An EmCom exercise commanded on the channel: a check-in before it opens, a refused stop from
     someone who is not a member, a status anyone may ask, an extend the mesh delivers twice
     (it runs once), a check-in the older way, and traffic just before the 30-minute
-    announcement, which waits for a quiet minute. In a drill the traffic is published."""
+    announcement, which waits for a quiet minute. In an exercise the traffic is published."""
     t0 = 1_796_173_200_000  # Tuesday 2026-12-01 19:00 Central: no scheduled net
     s = Scenario("drill", NetConfig.parse(example_json([], generated_at=t0 - 60 * MINUTE)), t0 - MINUTE,
                  t0 + 47 * MINUTE)
@@ -141,7 +142,7 @@ def drill() -> Scenario:
     s.at(t0 - 40 * SECOND, Advert(node_key("5a", "W5XYZ Sam"), "W5XYZ Sam", "companion"))
     s.at(t0 - 30 * SECOND, Advert(_R["KJ5HST Repeater"].key, "KJ5HST Repeater", "repeater", 29.505, -98.915))
     s.channel(t0 - 20 * SECOND, "AI5KC: !net qni AI5KC James Castroville", hops_=1, snr=9.0, paths=via)
-    s.channel(t0, "KJ5HST Terrell: !net drill 40", hops_=1, snr=10.0, paths=via)
+    s.channel(t0, "KJ5HST Terrell: !net exercise 40", hops_=1, snr=10.0, paths=via)
     s.channel(t0 + 2 * MINUTE, "AI5KC: !net qni AI5KC James Castroville safe", hops_=1, snr=9.0, paths=via)
     s.channel(t0 + 3 * MINUTE, "GED-1: QNI George #MCARCNET", hops_=1, snr=8.0,
               paths=[(1, hops(1, "KJ5HST Repeater"), 8.0)])
