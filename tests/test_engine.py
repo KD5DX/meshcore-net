@@ -97,9 +97,9 @@ def test_scheduled_net_opens_announces_once_and_closes():
     r = Run()
     r.until(T0 + 61 * MINUTE)
     assert r.sends() == [
-        (0, "MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: CALL NAME CITY #MCARCNET (or QNI). "
+        (0, "MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: !net qni CALL NAME CITY. "
             "No license needed. mcarc.org/nets/mesh"),
-        (30, "MCARC Mesh Net roll call: 30 min left, 0 in. Check in with #MCARCNET or QNI."),
+        (30, "MCARC Mesh Net roll call: 30 min left, 0 in. Check in: !net qni CALL NAME CITY."),
         (60, "MCARC Mesh Net roll call CLOSED. 0 checked in: none. 73! mcarc.org/nets/mesh"),
     ]
     assert [e.type for e in r.events()] == ["net.opened", "net.message", "net.message", "net.message",
@@ -157,7 +157,7 @@ def test_announcement_names_new_stations():
     r.say("AI5KC: AI5KC James EL09oj #MCARCNET", T0 + 20 * MINUTE)
     r.say("GED-1: QNI GN All", T0 + 21 * MINUTE)
     r.until(T0 + 30 * MINUTE)
-    assert r.sends()[-1] == (30, "MCARC Mesh Net roll call: 30 min left, 2 in. Check in with #MCARCNET or QNI. "
+    assert r.sends()[-1] == (30, "MCARC Mesh Net roll call: 30 min left, 2 in. Check in: !net qni CALL NAME CITY. "
                                  "New: AI5KC GED-1")
 
 
@@ -328,7 +328,7 @@ def test_drill_by_command_says_drill_every_time():
     texts = [t for _, t in r.sends()]
     assert len(texts) == 3 and all("DRILL" in t for t in texts)
     assert texts[0] == "DRILL: KD5DX Mesh Net roll call is OPEN until 7:40 PM. This is a drill. Check in: " \
-                       "CALL NAME CITY #MCARCNET or QNI"
+                       "!net qni CALL NAME CITY"
     opened = r.events("net.opened")[0].data
     assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
     assert "net_slug" not in opened
