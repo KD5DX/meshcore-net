@@ -34,7 +34,7 @@ from pathlib import Path
 from . import __version__
 from .contract import STATION_ID, check_batch
 from .hostsleep import span
-from .localconfig import CONFIG_FILE, LocalConfig, LocalConfigError, default_home, render
+from .localconfig import CONFIG_FILE, LocalConfig, LocalConfigError, PanelSettings, default_home, render
 from .netconfig import ConfigError, NetConfig
 from .radio import TRANSPORTS, Radio, RadioSettings, find_serial_ports, scope_problem
 from .schedule import next_occurrence
@@ -216,7 +216,8 @@ def setup(args) -> int:
     token_env = args.token_env if args.token_env is not None else (old.token_env if old else "")
 
     home.mkdir(parents=True, exist_ok=True)
-    (home / CONFIG_FILE).write_text(render(station, site, radio, token_env), encoding="utf-8")
+    panel = old.panel if old else PanelSettings()  # setup asks nothing about the panel: keep what is there
+    (home / CONFIG_FILE).write_text(render(station, site, radio, token_env, panel), encoding="utf-8")
     cfg = LocalConfig.load(home)
     if cfg.key_file.exists():
         key = StationKey.load(cfg.key_file)
