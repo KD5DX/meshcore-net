@@ -72,3 +72,250 @@ def test_a_lan_panel_stays_asked_for_so_setup_does_not_quietly_drop_it(tmp_path)
     assert cli.main(["--home", str(tmp_path), "setup"]) == 0
     panel = LocalConfig.load(tmp_path).panel
     assert panel.enabled and panel.listen == "lan" and not panel.on
+
+
+# ---- the model, and its hooks into the station ----------------------------------------------
+
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+
+from test_station import T0, Clock, FakeRadio, FakeSite, drill, make, stop, until  # noqa: E402
+
+from meshcore_net.checkin import message_id  # noqa: E402
+from meshcore_net.engine import Advert, ChannelMessage, Emit, Heard, Send  # noqa: E402
+from meshcore_net.panelstate import FEED_MAX, PanelState  # noqa: E402
+from meshcore_net.runner import Transmitter  # noqa: E402
+
+REPEATER_KEY = "a5f0" + "11" * 30
+
+
+def checkin(st, call: str, ts: int, *, hops: int = 2, snr: float = 9.5,
+            paths=((1, ("a5", "b7"), 9.5),)) -> str:
+    """A member's check-in on the channel, and the copies of it the node heard."""
+    text = f"{call} Op: {call} Op Castroville #MCARCNET"
+    st.put(ChannelMessage(text, ts, hops, snr))
+    mid = message_id(ts, text)
+    for size, path, s in paths:
+        st.put(Heard(mid, size, path, s, -90))
+    return mid
+
+
+def with_panel(st):
+    st.panel = PanelState(st)
+    return st.panel
+
+
+def feed(panel, now=0):
+    return panel.snapshot(now)["feed"]
+
+
+def test_a_message_the_mesh_delivers_twice_is_one_line_in_the_feed(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        panel = with_panel(st)
+        tasks = await st.start()
+        st.put(ChannelMessage("AI5KC James: anyone on?", int(T0), 1, 9.0))
+        st.put(ChannelMessage("AI5KC James: anyone on?", int(T0), 3, 4.0))  # flooded again by a repeater
+        st.put(ChannelMessage("AI5KC James: anyone on?", int(T0) + 60, 1, 9.0))  # said again: a new message
+        await until(lambda: st.queue.empty() and len(feed(panel)) >= 2)
+        await asyncio.sleep(0.05)
+        lines = feed(panel)
+        assert [(x["sender"], x["text"], x["hops"]) for x in lines] == [
+            ("AI5KC James", "anyone on?", 1), ("AI5KC James", "anyone on?", 1)]
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_the_feed_keeps_the_last_200_lines(tmp_path):
+    st = make(tmp_path, Clock())
+    panel = PanelState(st)
+    for i in range(FEED_MAX + 5):
+        panel.observe(ChannelMessage(f"W5XYZ Sam: test {i}", int(T0) + i), [], int(T0 * 1000))
+    lines = feed(panel)
+    assert len(lines) == FEED_MAX and lines[0]["text"] == "test 5" and lines[-1]["text"] == f"test {FEED_MAX + 4}"
+
+
+def test_each_send_shows_in_the_feed_and_then_what_became_of_it(tmp_path):
+    async def t():
+        radio = FakeRadio()
+        st = make(tmp_path, Clock(), radio=radio)
+        panel = with_panel(st)
+        tasks = await st.start()
+        await until(lambda: radio.status.connected)
+        radio.fail_next = 1
+        drill(st)  # the opening is refused by the node
+        await until(lambda: any(x["dir"] == "out" and x["status"] == "failed" for x in feed(panel)))
+        st.put(ChannelMessage("KJ5HST Terrell: !net status", int(T0) + 5))
+        await until(lambda: any(x["dir"] == "out" and x["status"] == "sent" for x in feed(panel)))
+        lines = feed(panel)
+        assert [x["kind"] for x in lines if x["dir"] == "in"] == ["command", "command"]
+        out = [x for x in lines if x["dir"] == "out"]
+        assert out[0]["text"].startswith("EMCOM EXERCISE") and out[0]["status"] == "failed"
+        assert out[1]["text"].startswith("@KJ5HST") and out[1]["status"] == "sent"
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_send_dropped_by_silence_or_after_the_hold_is_reported_as_dropped():
+    async def t():
+        radio = FakeRadio()
+        told: list[tuple[str, str]] = []
+        tx = Transmitter(radio, gap_s=0, hold_s=0.05, on_outcome=lambda a, r: told.append((a.text, r)))
+        task = asyncio.create_task(tx.run())
+        tx.put(Send("held too long", 1))  # the node is not connected
+        await until(lambda: told)
+        tx.put(Send("one", 2))
+        tx.put(Send("two", 3))
+        tx.silence()  # STOP: the queue is dropped
+        await asyncio.sleep(0.02)
+        task.cancel()
+        assert told == [("held too long", "dropped"), ("one", "dropped"), ("two", "dropped")]
+    asyncio.run(t())
+
+
+def test_a_report_that_raises_never_stops_a_send_or_its_record(caplog):
+    async def t():
+        radio = FakeRadio()
+        radio.status.connected = True
+        records = []
+
+        def outcome(action, result):
+            raise RuntimeError("the panel broke")
+
+        tx = Transmitter(radio, gap_s=0, on_sent=records.append, on_outcome=outcome)
+        task = asyncio.create_task(tx.run())
+        tx.put(Send("first", 1, record=Emit("net.message", 1, {"msg": "a"})))
+        tx.put(Send("second", 2))
+        await until(lambda: len(radio.channel_sends) == 2)
+        task.cancel()
+        assert [r.data["msg"] for r in records] == ["a"]
+    with caplog.at_level(logging.ERROR, logger="meshcorenet"):
+        asyncio.run(t())
+    assert "could not report a send as sent" in caplog.text
+
+
+def test_the_panel_looks_only_after_every_send_is_with_the_transmitter(tmp_path):
+    """Its hook runs after the sends are handed over, so nothing it does can hold one back."""
+    async def t():
+        st = make(tmp_path, Clock())
+        queued_when_seen: list[int] = []
+
+        class Watching(PanelState):
+            def observe(self, inp, actions, at):
+                if any(isinstance(a, Send) for a in actions):
+                    queued_when_seen.append(st.tx.queue.qsize())
+                super().observe(inp, actions, at)
+
+        st.panel = Watching(st)
+        tasks = await st.start()
+        for task in tasks:
+            if task.get_name() == "transmitter":
+                task.cancel()  # nothing takes from its queue now
+        drill(st)
+        await until(lambda: queued_when_seen)
+        assert queued_when_seen[0] >= 1
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_panel_that_raises_never_stops_a_send_or_the_station(tmp_path, caplog):
+    async def t():
+        clock, site, radio = Clock(), FakeSite(), FakeRadio()
+        st = make(tmp_path, clock, site, radio)
+
+        class Broken(PanelState):
+            def observe(self, inp, actions, at):
+                raise RuntimeError("the panel broke")
+
+        st.panel = Broken(st)
+        tasks = await st.start()
+        await until(lambda: radio.status.connected)
+        drill(st)
+        await until(lambda: radio.channel_sends)
+        assert radio.channel_sends[0][0].startswith("EMCOM EXERCISE")
+        checkin(st, "AI5KC", int(T0) + 30)
+        await until(lambda: "net.reception" in site.types())
+        await asyncio.sleep(0.05)  # many more ticks, each one failing in the panel
+        await stop(tasks)
+    with caplog.at_level(logging.ERROR, logger="meshcorenet"):
+        asyncio.run(t())
+    assert caplog.text.count("the panel's observe failed") == 1  # once a minute, not once a tick
+
+
+def test_a_station_restarted_in_the_middle_of_a_net_shows_the_same_roster(tmp_path):
+    async def t():
+        clock, site = Clock(), FakeSite()
+        first = make(tmp_path, clock, site, FakeRadio())
+        panel = with_panel(first)
+        tasks = await first.start()
+        first.put(Advert(REPEATER_KEY, "KJ5HST Repeater", "repeater", 29.505, -98.915))
+        drill(first, 30)
+        await until(lambda: first.engine.net is not None)
+        checkin(first, "AI5KC", int(T0) + 30, hops=6, snr=13.8,
+                paths=[(2, ("1d56", "a5f0"), 13.8), (1, ("b7", "a5"), 6.25)])
+        checkin(first, "W5XYZ", int(T0) + 40, hops=0, snr=11.0, paths=[(1, (), 11.0)])
+        await until(lambda: len(panel.snapshot(first.now_ms())["net"]["roster"]) == 2
+                    and sum(len(r["paths"]) for r in panel.snapshot(first.now_ms())["net"]["roster"]) == 3)
+        before = panel.snapshot(first.now_ms())["net"]
+        await stop(tasks)
+        first.store.close()
+
+        clock.t += 60  # the computer restarts
+        second = make(tmp_path, clock, site, FakeRadio())
+        again = with_panel(second)
+        tasks = await second.start()
+        after = again.snapshot(second.now_ms())["net"]
+        await stop(tasks)
+        assert after["open"] and after["id"] == before["id"]
+        assert after["roster"] == before["roster"]
+        ai5kc = after["roster"][0]
+        assert (ai5kc["station"], ai5kc["hops"], ai5kc["snr"]) == ("AI5KC", 6, 13.8)
+        assert [p["path"] for p in ai5kc["paths"]] == [["1d56", "a5f0"], ["b7", "a5"]]
+        assert ai5kc["paths"][1]["via"][1]["name"] == "KJ5HST Repeater"
+    asyncio.run(t())
+
+
+def test_a_closed_net_stays_on_the_panel_as_the_last_net_even_after_a_restart(tmp_path):
+    async def t():
+        clock, site = Clock(), FakeSite()
+        first = make(tmp_path, clock, site, FakeRadio())
+        panel = with_panel(first)
+        tasks = await first.start()
+        drill(first, 10)
+        await until(lambda: first.engine.net is not None)
+        checkin(first, "AI5KC", int(T0) + 30)
+        first.put(ChannelMessage("KJ5HST Terrell: !net close", int(T0) + 60))
+        await until(lambda: first.engine.net is None and panel.snapshot(first.now_ms())["net"]["status"])
+        last = panel.snapshot(first.now_ms())["net"]
+        await stop(tasks)
+        first.store.close()
+        assert (last["open"], last["status"], last["kind"]) == (False, "closed_early", "drill")
+        assert [r["station"] for r in last["roster"]] == ["AI5KC"] and last["roster"][0]["paths"]
+
+        second = make(tmp_path, clock, site, FakeRadio())
+        again = with_panel(second)
+        tasks = await second.start()
+        after = again.snapshot(second.now_ms())["net"]
+        await stop(tasks)
+        assert after == last
+    asyncio.run(t())
+
+
+def test_the_etag_changes_with_the_state_and_never_matches_a_station_from_before_a_restart(tmp_path):
+    st = make(tmp_path, Clock())
+    before, after = PanelState(st, run="aaaa1111"), PanelState(st, run="bbbb2222")
+    tag = before.etag('{"net": "drill"}')
+    assert before.etag('{"net": "drill"}') == tag  # unchanged: the page is told 304
+    assert before.etag('{"net": null}') != tag
+    # A restarted station starts its versions again, and its state is not the old one.
+    assert after.etag('{"net": "the new one"}') != tag
+
+
+def test_the_outbox_is_counted_at_most_every_5_seconds(tmp_path):
+    st = make(tmp_path, Clock())
+    panel = PanelState(st)
+    counts = []
+    st.store.pending_count = lambda: counts.append(1) or len(counts)
+    for ms in (0, 1000, 4999, 5000, 5001, 10_000):
+        panel.snapshot(ms)
+    assert len(counts) == 3
