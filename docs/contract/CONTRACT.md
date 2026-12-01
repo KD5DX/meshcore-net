@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.1
+# MeshCoreNet station API: contract v1.2
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -120,6 +120,7 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
 {
   "schema": 1,
   "generated_at": 1796170000000,
+  "station": "kd5dx-1",
   "timezone": "America/Chicago",
   "club_call": "KD5DX",
   "channel": "#mcarc",
@@ -143,6 +144,9 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
 }
 ```
 
+- `station` (1.2): the station id the website knows this request's credential as. A
+  station whose own id differs has every event refused (400), so it says so in its log and
+  in `meshcorenet doctor`. A config without the field comes from a site older than 1.2.
 - `operators`: the callsigns that may command the station by direct message, and the
   callsigns the website's console accepts: the club call and every member callsign.
 - `emergency_operators` (1.1): the only callsigns that may open an emergency net, or
@@ -210,13 +214,34 @@ station's clock.
 ```json
 { "schema": 1, "station": "kd5dx-1", "at": 1796693400000, "version": "0.3.0",
   "uptime_s": 3600, "outbox": 0, "clock_synced": true, "net": null, "commands": true,
-  "radio": { "connected": true, "transport": "usb", "firmware": "v1.14.0", "battery_mv": null } }
+  "commit": "c4e3d48", "config_etag": "W/\"fd528ac95b038ae7f432326240ba8f07\"",
+  "radio": { "connected": true, "transport": "usb", "firmware": "v1.14.0", "battery_mv": null,
+             "channel_found": true, "channel_slot": 3, "problem": null },
+  "host": { "sleeps": 2, "asleep_s": 754, "last_sleep_at": 1796690000000, "last_sleep_s": 125 } }
 ```
 
 Required: `schema`, `station`, `at`, `version`, and `radio.connected`, which the
 station-offline alert reads. The rest is optional. `transport` is `usb`, `ble` or `tcp`.
 `commands: true` says the station polls `GET /commands`, so the website's console can say
 whether a command will be picked up. At most 8 KB.
+
+From 1.2, also optional:
+- `radio.channel_found`: whether the node holds the net channel (the config's `channel`).
+  `false` with `connected: true` means the station can neither hear nor send on the net.
+  Absent means the station is older than 1.2 and did not say, never "no channel".
+- `radio.channel_slot`: the node's channel slot holding it, an integer from 0.
+- `radio.problem`: why the radio is not connected, or why the net cannot run, ≤ 200
+  characters. Free text from the station: a site shows it only to the people who run it.
+- `commit`: the source commit the station runs, ≤ 50 (`c4e3d48`, or `c4e3d48-dirty` when
+  the checkout had local changes). Absent when it runs from an installed copy.
+- `config_etag`: the `ETag` of the `GET /config` answer the station is running from,
+  ≤ 100, so the site can say whether it has the current settings.
+- `host`: the computer's sleep since the station started (a sleeping computer runs
+  nothing: the station neither hears the radio nor reaches the site). `sleeps` and
+  `asleep_s` (integers from 0) count and total them. `last_sleep_at` (epoch ms, when it
+  fell asleep) and `last_sleep_s` describe the latest, and are absent until there is one.
+  The station measures sleep against a clock that stops while the computer sleeps, so a
+  changed wall clock does not count.
 
 A heartbeat is answered with 204 and no body. A station counts any other status except
 401 as the website being down, so the site must never answer one with a body.
@@ -303,3 +328,9 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - The station checks a console command against `emergency_operators` when it opens an
   emergency net or acts on one, and a refused direct message's `command` event gives
   `reason: "not-emergency-control"`.
+
+**1.2** (December 2026), all within schema 1:
+- `GET /config` gains `station`. A station from before 1.2 ignores it.
+- `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
+  `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
+  answers 204 as before.
