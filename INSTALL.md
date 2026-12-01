@@ -91,8 +91,12 @@ meshcorenet update                 # upgrade from GitHub and restart
 MeshCoreNet is published only on GitHub, not on PyPI. Install and upgrade it as above, never
 with `pip install meshcore-net`: that name on PyPI could belong to anybody.
 
-On a laptop, run `meshcorenet run` in a terminal instead (on macOS, `caffeinate -i meshcorenet
-run` keeps the Mac awake).
+On a laptop, run `meshcorenet run` in a terminal instead. On macOS, `caffeinate -is meshcorenet
+run` keeps the Mac from sleeping while it is idle, but **not with its lid closed on battery**:
+then it sleeps anyway, waking for a few seconds every couple of minutes, and the station drops
+its radio and runs no net. Keep a Mac that runs a net on mains power with its lid open. The
+station notices when its computer slept: it logs each sleep, `meshcorenet status` and
+`doctor` show them, and the website's net console and alerts say so.
 
 ## Testing against a website on your own computer
 
