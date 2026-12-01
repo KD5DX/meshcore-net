@@ -421,9 +421,21 @@ def doctor(args) -> int:
 
 # ---- run, status, listen --------------------------------------------------------------------------
 
+def log_format(tty: bool, journal: bool) -> tuple[str, str | None]:
+    """The log line's format and date format. The systemd journal stamps every line itself.
+    Anywhere else the line carries its own time: the date too when it goes to a file (a
+    station started with ``nohup … >> station.log``), whose lines are read days later."""
+    if journal:
+        return "%(levelname)s %(name)s: %(message)s", None
+    if tty:
+        return "%(asctime)s %(levelname)s %(message)s", "%H:%M:%S"
+    return "%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"
+
+
 def setup_logging(verbose: bool) -> None:
-    fmt = "%(asctime)s %(levelname)s %(message)s" if sys.stderr.isatty() else "%(levelname)s %(name)s: %(message)s"
-    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format=fmt, datefmt="%H:%M:%S")
+    # systemd sets JOURNAL_STREAM for a service whose output goes to the journal.
+    fmt, datefmt = log_format(sys.stderr.isatty(), bool(os.environ.get("JOURNAL_STREAM")))
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format=fmt, datefmt=datefmt)
     logging.getLogger("meshcore").setLevel(logging.WARNING)
     logging.getLogger("bleak").setLevel(logging.WARNING)
 
@@ -543,7 +555,7 @@ def install_service(args) -> int:
         if why and not args.print:
             print(f"meshcorenet: cannot install it here: {why}.", file=sys.stderr)
             if why == "needs root":
-                print(f"Run: sudo {exe} install-service --home {cfg.home} --user {user}", file=sys.stderr)
+                print(f"Run: sudo {exe} --home {cfg.home} install-service --user {user}", file=sys.stderr)
             return 1
         return 0
     for c in install(text):
@@ -696,8 +708,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--home", help="the station's folder (default ~/.config/meshcorenet, or $MESHCORENET_HOME)")
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     sub = parser.add_subparsers(dest="command", required=True)
+    # --home is accepted after the command too (``meshcorenet install-service --home …``), where
+    # people put it. Given there, it wins; left out, the one before the command stands.
+    home = argparse.ArgumentParser(add_help=False)
+    home.add_argument("--home", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
-    p = sub.add_parser("setup", help="set up this station: the radio, the club's website, its id and key")
+    def command(name: str, **kw) -> argparse.ArgumentParser:
+        return sub.add_parser(name, parents=[home], **kw)
+
+    p = command("setup", help="set up this station: the radio, the club's website, its id and key")
     p.add_argument("--station", help="this station's id, e.g. kd5dx-1")
     p.add_argument("--site", help="the club's website, e.g. https://mcarc.org")
     p.add_argument("--transport", choices=TRANSPORTS)
@@ -709,23 +728,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--token-env", help="the token method: the environment variable holding the token")
     p.set_defaults(func=setup)
 
-    sub.add_parser("register", help="ask the website to register this station's key").set_defaults(func=register)
-    sub.add_parser("doctor", help="check everything a net needs, and say what to fix").set_defaults(func=doctor)
-    sub.add_parser("run", help="run the station").set_defaults(func=run)
-    p = sub.add_parser("status", help="what the station is doing, the next net, the last events")
+    command("register", help="ask the website to register this station's key").set_defaults(func=register)
+    command("doctor", help="check everything a net needs, and say what to fix").set_defaults(func=doctor)
+    command("run", help="run the station").set_defaults(func=run)
+    p = command("status", help="what the station is doing, the next net, the last events")
     p.add_argument("--events", type=int, default=10, help="how many recent events to show (default 10)")
     p.set_defaults(func=status)
-    p = sub.add_parser("listen", help="receive only: print what the node hears; never transmits")
+    p = command("listen", help="receive only: print what the node hears; never transmits")
     p.add_argument("--channel", help="the channel to decode (default: the net channel)")
     p.set_defaults(func=listen)
-    p = sub.add_parser("install-service", help="run the station at boot (Linux, systemd)")
+    p = command("install-service", help="run the station at boot (Linux, systemd)")
     p.add_argument("--user", help="the account the station runs as (default: you)")
     p.add_argument("--print", action="store_true", help="only print the systemd unit")
     p.set_defaults(func=install_service)
-    sub.add_parser("update", help="upgrade MeshCoreNet from its git checkout or GitHub, and restart the service"
+    command("update", help="upgrade MeshCoreNet from its git checkout or GitHub, and restart the service"
                    ).set_defaults(func=update)
 
-    sim = sub.add_parser("simulate", help="run a net with no radio and no website, and print what would happen")
+    sim = command("simulate", help="run a net with no radio and no website, and print what would happen")
     sim.add_argument("scenario", nargs="?", default="net1", choices=sorted(SCENARIOS),
                      help="net1: net #1 as v0.2 would run it (default); drill: a commanded drill")
     sim.add_argument("--station", default=DEFAULT_STATION, help=f"station id (default {DEFAULT_STATION})")
