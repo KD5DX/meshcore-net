@@ -53,14 +53,26 @@ def test_net1_carries_net1s_results():
     assert closing == "MCARC Mesh Net roll call CLOSED. 3 checked in: AI5KC GED-1 KJ5NZT. 73! mcarc.org/nets/mesh"
 
 
-def test_drill_exercises_the_commands():
+def test_drill_exercises_the_commands_on_the_channel():
     result = run(drill())
     commands = [(c["from_call"], c["text"], c["accepted"]) for c in events_of(result, "command")]
-    assert commands == [("KJ5HST", "NET DRILL 10", True), ("W5XYZ", "NET STOP", False),
-                        ("KJ5HST", "NET EXTEND 5", True), ("KJ5HST", "NET ROLLCALL", True)]
-    assert len(events_of(result, "operator.pinned")) == 1
-    assert [c["closes_at"] - 1796173200000 for c in events_of(result, "net.changed")] == [15 * 60_000]
+    assert commands == [("KJ5HST", "!net drill 10", True), ("W5XYZ", "!net stop", False),
+                        ("W5XYZ", "!net status", True), ("KJ5HST", "!net extend 5", True),
+                        ("KJ5HST", "!net rollcall", True)]
+    assert events_of(result, "operator.pinned") == []
+    assert [c["closes_at"] - 1796173200000 for c in events_of(result, "net.changed")] == [15 * 60_000]  # once
     assert events_of(result, "net.closed")[0]["status"] == "closed"
+    said = [m["station"] for m in events_of(result, "net.message") if m["kind"] == "checkin"]
+    assert said == ["AI5KC", "GED-1"]
+    assert all(m["kind"] in ("checkin", "bot") for m in events_of(result, "net.message"))   # no command in the record
+    answers = [line.split(">> KD5DX NetBot: ", 1)[1] for line in result.transcript if ">> KD5DX NetBot: @" in line]
+    assert answers == [
+        "@AI5KC No net open. None scheduled.",
+        "@W5XYZ Not authorized: your node name must include a member's callsign.",
+        "@W5XYZ Drill net open until 7:10 PM, 5 min left, 2 in. Radio ok, internet ok.",
+        "@KJ5HST Extended: open until 7:15 PM.",
+        "@KJ5HST Roll call (2): AI5KC GED-1",
+    ]
 
 
 # The fields of each event type in the website's fixture: what the station sends must be
@@ -84,13 +96,15 @@ def test_output_is_what_the_website_accepts(name):
         allowed, always = shapes[e["type"]]
         if e["type"] == "net.opened" and e["data"]["kind"] != "scheduled":
             allowed, always = allowed | {"opened_by"}, always - {"net_slug", "date"}
+        if e["type"] == "command":  # contract 1.3: a command on the channel has no key
+            always = always - {"key_fp"}
         assert always <= set(e["data"]) <= allowed, (e["type"], set(e["data"]) ^ allowed)
     assert [e["seq"] for e in result.events] == list(range(1, len(result.events) + 1))
 
 
 def test_every_event_type_the_site_fixture_has_is_exercised():
     seen = {e["type"] for name in SCENARIOS for e in run(SCENARIOS[name]()).events}
-    assert set(site_shapes()) - {"radio.stats"} <= seen
+    assert set(site_shapes()) - {"radio.stats", "operator.pinned"} <= seen   # pins ended with contract 1.3
 
 
 def test_cli_writes_the_fixture_and_checks_its_input(tmp_path, capsys):
