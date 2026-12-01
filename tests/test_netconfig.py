@@ -23,7 +23,9 @@ def test_parses_the_contract_example():
     assert cfg.emergency_operators == ("N0CALL",)
     assert cfg.announcements.mode == "count" and cfg.announcements.count == 1
     assert cfg.announcements.every_minutes is None
-    assert cfg.wording["emergency"].announce is None
+    assert cfg.wording["emergency"].announce == "…"
+    assert cfg.publish_messages is False and cfg.publish_all == ("drill", "emergency")
+    assert cfg.announcements.emergency_every_minutes == 30
     (occ,) = cfg.occurrences
     assert (occ.opens_at, occ.closes_at, occ.until_local) == (1796693400000, 1796697000000, "8:30 PM")
     assert cfg.node_name == "KD5DX NetBot"

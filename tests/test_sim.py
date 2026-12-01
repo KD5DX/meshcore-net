@@ -56,21 +56,24 @@ def test_net1_carries_net1s_results():
 def test_drill_exercises_the_commands_on_the_channel():
     result = run(drill())
     commands = [(c["from_call"], c["text"], c["accepted"]) for c in events_of(result, "command")]
-    assert commands == [("KJ5HST", "!net drill 10", True), ("W5XYZ", "!net stop", False),
+    assert commands == [("KJ5HST", "!net drill 40", True), ("W5XYZ", "!net stop", False),
                         ("W5XYZ", "!net status", True), ("KJ5HST", "!net extend 5", True),
                         ("KJ5HST", "!net rollcall", True)]
     assert events_of(result, "operator.pinned") == []
-    assert [c["closes_at"] - 1796173200000 for c in events_of(result, "net.changed")] == [15 * 60_000]  # once
+    assert [c["closes_at"] - 1796173200000 for c in events_of(result, "net.changed")] == [45 * 60_000]  # once
     assert events_of(result, "net.closed")[0]["status"] == "closed"
     said = [m["station"] for m in events_of(result, "net.message") if m["kind"] == "checkin"]
     assert said == ["AI5KC", "GED-1"]
-    assert all(m["kind"] in ("checkin", "bot") for m in events_of(result, "net.message"))   # no command in the record
+    kinds = [m["kind"] for m in events_of(result, "net.message")]
+    assert kinds == ["bot", "checkin", "checkin", "comment", "bot", "bot"]   # traffic yes, commands never
+    # The 19:30 announcement waits a quiet minute after the 19:29:40 traffic.
+    assert any(line.startswith("19:30:40  >> KD5DX NetBot: DRILL: EMERGENCY NET until") for line in result.transcript)
     answers = [line.split(">> KD5DX NetBot: ", 1)[1] for line in result.transcript if ">> KD5DX NetBot: @" in line]
     assert answers == [
         "@AI5KC No net open. None scheduled.",
         "@W5XYZ Not authorized: your node name must include a member's callsign.",
-        "@W5XYZ Drill net open until 7:10 PM, 5 min left, 2 in. Radio ok, internet ok.",
-        "@KJ5HST Extended: open until 7:15 PM.",
+        "@W5XYZ Drill net open until 7:40 PM, 35 min left, 2 in. Radio ok, internet ok.",
+        "@KJ5HST Extended: open until 7:45 PM.",
         "@KJ5HST Roll call (2): AI5KC GED-1",
     ]
 
