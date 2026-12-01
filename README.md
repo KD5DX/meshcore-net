@@ -108,6 +108,10 @@ uv venv && uv pip install -e '.[dev]'
 .venv/bin/python -m pytest              # the tests
 ```
 
+The tests are safe to run on the computer that runs the station: before each one,
+`tests/conftest.py` points `~` and `MESHCORENET_HOME` at a temporary folder, so a test that
+loses its own folder cannot reach the real one.
+
 In a checkout, `meshcorenet update` pulls it (fast-forward only, and not over changes you
 have not committed) and reinstalls it in place.
 
