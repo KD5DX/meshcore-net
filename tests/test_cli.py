@@ -13,6 +13,8 @@ import pytest
 
 from meshcore_net import cli, service
 from meshcore_net.localconfig import LocalConfig, LocalConfigError
+from meshcore_net.netconfig import example_json
+from meshcore_net.radio import RadioStatus
 from meshcore_net.service import unit_text
 from meshcore_net.site import Answer, Site
 from meshcore_net.store import Event, Store
@@ -98,6 +100,63 @@ def test_status_reads_what_the_station_wrote(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "NOT running" in out and "connected to 'KD5DX NetBot'" in out and "drill net" in out
     assert "net.opened" in out and "waiting" in out
+    assert "it did not stop cleanly" in out  # no stopped_at: what it said last, not how it ended
+    assert "Computer" not in out  # a station older than the sleep watch says nothing about it
+
+
+def test_status_of_a_station_that_stopped_says_so_and_shows_its_computers_sleep(tmp_path, capsys):
+    setup(tmp_path)
+    (tmp_path / "status.json").write_text(json.dumps({
+        "pid": 1, "version": "0.4.0", "updated_at": 1_796_693_400_000, "stopped_at": 1_796_693_400_000,
+        "radio": {"connected": False, "transport": "ble", "problem": "the station stopped"},
+        "host": {"sleeps": 2, "asleep_s": 31_140, "last_sleep_at": 1_796_690_000_000, "last_sleep_s": 125},
+        "website": {}, "outbox": {}, "net": None, "next": None}))
+    assert cli.main(["--home", str(tmp_path), "status"]) == 0
+    out = capsys.readouterr().out
+    assert "it stopped cleanly then" in out and "NOT connected" in out and "the station stopped" in out
+    assert "slept 2 time(s) since the station started, 8 h 39 min in all; the last at " in out
+    assert "for 2 min 05 s" in out
+
+
+def doctor(tmp_path, monkeypatch, capsys, config: dict, running_status: dict | None = None):
+    """``doctor`` against a website answering ``config``, with a radio that is fine."""
+    setup(tmp_path)
+
+    async def answer(self, etag=None):
+        return Answer(200, config)
+
+    async def radio(cfg, channel):
+        return RadioStatus(connected=True, node_name="KD5DX NetBot", firmware="v1.17", channel_slot=3), None
+    monkeypatch.setattr(Site, "config", answer)
+    monkeypatch.setattr(cli, "check_radio", radio)
+    if running_status is not None:
+        (tmp_path / "status.json").write_text(json.dumps(running_status))
+        monkeypatch.setattr(cli, "station_running", lambda cfg: True)
+    code = cli.main(["--home", str(tmp_path), "doctor"])
+    return code, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("config, code, words", [
+    (example_json(station="kd5dx-1"), 0, "reachable, and it knows this key as station kd5dx-1"),
+    (example_json(station="kd5dx-9"), 1, 'so it refuses every event: set station = "kd5dx-9" in config.toml'),
+    (example_json(), 0, "older than contract 1.2"),
+])
+def test_doctor_checks_the_station_id_the_website_knows_this_key_as(tmp_path, monkeypatch, capsys, config, code,
+                                                                   words):
+    got, out = doctor(tmp_path, monkeypatch, capsys, config)
+    assert (got, words in out) == (code, True), out
+
+
+def test_doctor_warns_when_the_running_stations_computer_slept_in_the_last_day(tmp_path, monkeypatch, capsys):
+    import time
+    now = int(time.time() * 1000)
+    running = {"updated_at": now, "radio": {"connected": True, "node_name": "KD5DX NetBot", "channel_slot": 3},
+               "host": {"sleeps": 3, "asleep_s": 700, "last_sleep_at": now - 3_600_000, "last_sleep_s": 125}}
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"), running)
+    assert code == 0 and "! computer: it slept 3 time(s) since the station started" in out and "2 min 05 s" in out
+    running["host"]["last_sleep_at"] = now - 2 * 24 * 3_600_000
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"), running)
+    assert code == 0 and "computer" not in out
 
 
 def test_doctor_has_advice_for_every_401_reason_in_the_contract():

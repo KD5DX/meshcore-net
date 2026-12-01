@@ -42,6 +42,16 @@ def sleep_clocks() -> tuple[Callable[[], float], Callable[[], float]]:
     return time.time, time.monotonic
 
 
+def span(seconds: float) -> str:
+    """A length of time for a log line or `status`: "45 s", "2 min 05 s", "8 h 39 min"."""
+    s = int(round(seconds))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60:02d} s"
+    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
 @dataclass
 class SleepRecord:
     """The computer's sleep since the station started (contract 1.2, the heartbeat's ``host``)."""
