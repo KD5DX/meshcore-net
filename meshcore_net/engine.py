@@ -2,8 +2,8 @@
 
 It never touches the radio or the website. Inputs go in (a clock tick, a channel message,
 a heard packet, a direct message, an advert, a new config) with the time; actions come out
-(send on the channel, reply by direct message, go silent, emit an event for the website,
-log). The radio and website adapters carry the actions out. Because nothing here reads a
+(send on the channel, point a direct message's sender to the channel, go silent, emit an
+event for the website, log). The radio and website adapters carry the actions out. Because nothing here reads a
 clock or does I/O, every rule can be tested by feeding inputs at chosen times.
 
 A net's life (design §6.3): ``idle → open → closed``, one net at a time. Scheduled nets
@@ -133,7 +133,7 @@ class ConfigUpdate:
 
 @dataclass(frozen=True)
 class Health:
-    """What the runner knows about the radio and the website, for ``NET STATUS``."""
+    """What the runner knows about the radio and the website, for ``!net status``."""
     radio: str = "ok"
     internet: str = "ok"
 

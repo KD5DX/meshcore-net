@@ -15,7 +15,7 @@ Around it run:
 - the **heartbeat**, every 30 seconds, outside the outbox, which also writes
   ``status.json`` for ``meshcorenet status``;
 - the **command poll**, every 10 seconds: commands officers queued on the website's
-  console, which go into the queue like a direct message (a website without the console
+  console, which go into the queue like a command heard on the channel (a website without the console
   answers 404, and the station then asks only every 5 minutes);
 - **delivery** of the outbox (``site.Delivery``), woken whenever events are stored;
 - the **sleep watch** (``hostsleep.SleepWatch``), every 5 seconds: when the computer was

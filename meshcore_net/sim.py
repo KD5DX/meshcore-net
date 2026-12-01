@@ -12,8 +12,9 @@ report, docs/net-0001/07-report-tables.png); the times are moved into Monday's s
 opening asks for it (v0.1 counted any first message). Repeater positions are approximate,
 read off the report's map. Nothing here is a recording: net #1's packets were not kept.
 
-``drill`` runs a drill started by an operator's direct message, with an extension, a roll
-call by direct message, and a refused command.
+``drill`` runs a drill commanded on the channel (``!net drill 10``): a check-in before it
+opens, a stop refused to someone who is not a member, a status anyone may ask, an extension
+the mesh delivers twice (it runs once), a roll call, and a check-in the older way.
 """
 
 from __future__ import annotations
