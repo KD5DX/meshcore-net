@@ -52,6 +52,53 @@ def test_the_station_id_is_optional_for_an_older_website():
     assert NetConfig.parse(example_json()).station is None
 
 
+def test_drill_and_emergency_publish_all_and_announce_from_contract_1_4():
+    cfg = NetConfig.parse(example_json())
+    assert cfg.publish_all == ("drill", "emergency")
+    assert cfg.announcements.emergency_every_minutes == 30
+    assert cfg.wording["emergency"].announce.startswith("EMERGENCY NET until {until}.")
+
+
+def test_a_website_older_than_1_4_leaves_every_net_as_it_was():
+    older = example_json()
+    del older["publish_all"]
+    del older["announcements"]["emergency_every_minutes"]
+    del older["wording"]["emergency"]["announce"]
+    cfg = NetConfig.parse(older)
+    assert cfg.publish_all == ()
+    assert cfg.announcements.emergency_every_minutes is None
+    assert cfg.wording["emergency"].announce is None
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"publish_all": ["drill", "picnic"]}, "config.publish_all: unknown net kind 'picnic'"),
+    ({"publish_all": "drill"}, "config.publish_all: must be list"),
+    ({"publish_all": ["drill", 7]}, "config.publish_all: must be a list of strings"),
+])
+def test_refuses_a_broken_publish_all(change, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        NetConfig.parse(example_json(**change))
+
+
+@pytest.mark.parametrize("minutes, message", [
+    (0, "config.announcements.emergency_every_minutes: must be at least 1"),
+    ("30", "config.announcements.emergency_every_minutes: must be int"),
+    (True, "config.announcements.emergency_every_minutes: must be int"),
+])
+def test_refuses_a_broken_emergency_cadence(minutes, message):
+    body = example_json()
+    body["announcements"] = dict(body["announcements"], emergency_every_minutes=minutes)
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        NetConfig.parse(body)
+
+
+def test_an_emergency_announcement_that_is_there_must_be_text():
+    body = copy.deepcopy(example_json())
+    body["wording"]["emergency"]["announce"] = 7
+    with pytest.raises(ConfigError, match=re.escape("config.wording.emergency.announce: must be str")):
+        NetConfig.parse(body)
+
+
 def broken(path: str, value) -> dict:
     body = copy.deepcopy(contract_example())
     target = body

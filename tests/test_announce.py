@@ -20,7 +20,12 @@ def test_the_designs_measured_sizes():
     o = render(EXAMPLE_WORDING["open"]["open"], VALUES, sender=BOT)
     assert channel_bytes(BOT, o) == 116
     e = render(EXAMPLE_WORDING["emergency"]["open"], VALUES, sender=BOT)
-    assert channel_bytes(BOT, e) == 128
+    assert channel_bytes(BOT, e) == 149
+    # Drill and emergency wording has no list and no link to drop, so it must fit as written.
+    for kind in ("drill", "emergency"):
+        for part, template in EXAMPLE_WORDING[kind].items():
+            text = render(template, dict(VALUES, until="12:30 AM"), sender=BOT, lists={"calls": ["KJ5HST"]})
+            assert text is not None and channel_bytes(BOT, text) <= 160, (kind, part)
 
 
 def test_closing_with_twelve_real_callsigns_shortens_the_roll():

@@ -113,7 +113,7 @@ def test_cli_writes_the_fixture_and_checks_its_input(tmp_path, capsys):
     assert out.read_text() == GOLDEN.read_text()
     assert "all valid under contract v1" in capsys.readouterr().err
     assert main(["simulate", "drill"]) == 0
-    assert "DRILL: KD5DX Mesh Net roll call is OPEN" in capsys.readouterr().out
+    assert "DRILL: EMERGENCY NET open until" in capsys.readouterr().out
     assert main(["simulate", "--station", "Bad Station!"]) == 2
 
 
