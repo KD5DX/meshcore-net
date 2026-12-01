@@ -490,3 +490,51 @@ def test_the_panel_is_off_unless_config_toml_turns_it_on(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="meshcorenet"):
         asyncio.run(st._start_panel())
     assert "the panel is off: listen = \"lan\" needs a PIN" in caplog.text
+
+
+# ---- panel-demo ------------------------------------------------------------------------------
+
+from meshcore_net.demo import run_demo  # noqa: E402
+from meshcore_net.localconfig import default_home  # noqa: E402
+from meshcore_net.sim import SCENARIOS, run as simulate  # noqa: E402
+
+
+@pytest.mark.parametrize("name", ["net1", "drill"])
+def test_panel_demo_plays_a_scenario_and_the_panel_shows_what_the_simulator_says(name, capsys):
+    expected = simulate(SCENARIOS[name]())
+    said = [e["data"] for e in expected.events if e["type"] == "net.message" and e["data"]["kind"] == "checkin"]
+    checkins = [d["station"] for d in said]
+    # The roster carries the paths of check-ins; other messages' copies are on the map (later).
+    receptions = sum(1 for e in expected.events if e["type"] == "net.reception"
+                     and e["data"]["msg"] in {d["msg"] for d in said})
+    seen: dict = {}
+
+    async def t():
+        demo = asyncio.create_task(run_demo(name, port=0, speed=3000, step_s=0.01,
+                                            on_ready=lambda st: seen.update(st=st)))
+        await until(lambda: "st" in seen, timeout=5)
+        st = seen["st"]
+        home = st.cfg.home
+        await until(lambda: (n := st.panel.state.snapshot(st.now_ms())["net"]) is not None and not n["open"],
+                    timeout=20)
+        status, _, body = await get(st.panel.port, "/api/state")
+        state = json.loads(body)
+        demo.cancel()
+        await asyncio.gather(demo, return_exceptions=True)
+        return status, state, home
+
+    status, state, home = asyncio.run(t())
+    assert status == 200
+    net = state["net"]
+    assert [r["station"] for r in net["roster"]] == checkins
+    assert sum(len(r["paths"]) for r in net["roster"]) == receptions
+    assert net["status"] == "closed"
+    assert state["health"]["radio"]["connected"] and state["health"]["radio"]["transport"] == "demo (no radio)"
+    assert any(line["dir"] == "out" and line["status"] == "sent" for line in state["feed"])
+    assert "The panel: http://127.0.0.1:" in capsys.readouterr().out
+    assert not home.exists()  # the demo's temporary folder is gone
+    assert not default_home().exists()  # and it never made the station's own
+
+
+def test_panel_demo_refuses_the_stations_own_port():
+    assert cli.main(["panel-demo", "--port", str(PANEL_PORT)]) == 2

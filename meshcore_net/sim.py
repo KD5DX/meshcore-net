@@ -84,6 +84,7 @@ class Scenario:
     start: int
     end: int
     steps: list[tuple[int, Input]] = field(default_factory=list)
+    body: dict = field(default_factory=dict)  # the website's GET /config answer that ``config`` was read from
 
     def at(self, t: int, inp: Input) -> None:
         self.steps.append((t, inp))
@@ -105,8 +106,8 @@ def net1() -> Scenario:
     t0 = 1_795_483_800_000  # Monday 2026-11-23 19:30 Central: net #1's evening, in v0.2's scheduled slot
     occ = {"net_slug": "mesh-net", "title": "MCARC Mesh Net", "date": "2026-11-23", "opens_at": t0,
            "closes_at": t0 + 60 * MINUTE, "until_local": "8:30 PM"}
-    s = Scenario("net1", NetConfig.parse(example_json([occ], generated_at=t0 - 60 * MINUTE)), t0 - 15 * MINUTE,
-                 t0 + 61 * MINUTE)
+    body = example_json([occ], generated_at=t0 - 60 * MINUTE)
+    s = Scenario("net1", NetConfig.parse(body), t0 - 15 * MINUTE, t0 + 61 * MINUTE, body=body)
     for i, r in enumerate(NET1_REPEATERS):
         s.at(t0 - 12 * MINUTE + i * 20 * SECOND, Advert(r.key, r.name, "repeater", r.lat, r.lon,
                                                         t0 - 12 * MINUTE + i * 20 * SECOND))
@@ -135,8 +136,8 @@ def drill() -> Scenario:
     (it runs once), a check-in the older way, and traffic just before the 30-minute
     announcement, which waits for a quiet minute. In an exercise the traffic is published."""
     t0 = 1_796_173_200_000  # Tuesday 2026-12-01 19:00 Central: no scheduled net
-    s = Scenario("drill", NetConfig.parse(example_json([], generated_at=t0 - 60 * MINUTE)), t0 - MINUTE,
-                 t0 + 47 * MINUTE)
+    body = example_json([], generated_at=t0 - 60 * MINUTE)
+    s = Scenario("drill", NetConfig.parse(body), t0 - MINUTE, t0 + 47 * MINUTE, body=body)
     via = [(1, hops(1, "KJ5HST Repeater"), 9.0)]
     s.at(t0 - 50 * SECOND, Advert(OPERATOR_KEY, "KJ5HST Terrell", "companion", 29.57, -98.88))
     s.at(t0 - 40 * SECOND, Advert(node_key("5a", "W5XYZ Sam"), "W5XYZ Sam", "companion"))
