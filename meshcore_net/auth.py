@@ -53,3 +53,11 @@ def authorize(node_name: str | None, key: str, operators: Iterable[str], pins: M
     if pinned.lower() == key:
         return Decision(True, call)
     return Decision(False, call, KEY_MISMATCH)
+
+
+def operator_call(node_name: str | None, operators: Iterable[str]) -> str | None:
+    """The first callsign in ``node_name`` that is on ``operators``, as a whole callsign;
+    None when there is none. For commands on the net channel (contract 1.3), where the node
+    name is all a message says about its sender."""
+    allowed = {c.upper() for c in operators}
+    return next((c for c in callsigns(node_name or "") if c in allowed), None)
