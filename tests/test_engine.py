@@ -326,7 +326,7 @@ def test_drill_by_command_says_drill_every_time():
     r.say("AI5KC: !net qni AI5KC", T0 + 2 * MINUTE)
     r.until(T0 + 11 * MINUTE)
     texts = [t for _, t in r.sends()]
-    assert len(texts) == 3 and all("DRILL" in t for t in texts)
+    assert len(texts) == 2 and all("DRILL" in t for t in texts)  # 10 minutes is under the 30-minute cadence
     assert texts[0] == "DRILL: EMERGENCY NET open until 7:40 PM. This is a drill. Emergency or priority traffic " \
                        "first. Check in: !net qni CALL NAME CITY STATUS."
     opened = r.events("net.opened")[0].data
@@ -393,15 +393,86 @@ def test_the_stations_message_is_recorded_only_when_the_radio_reports_it_sent():
     assert r.engine.handle(Sent(send.record), T0 + 2000) == [send.record]
 
 
-def test_emergency_net_makes_no_announcements():
-    r = Run(config(announcements={"mode": "every", "count": None, "every_minutes": 3, "include_new": True}),
-            now=T0 - 2 * 60 * MINUTE)
+def older_site_config(**overrides) -> NetConfig:
+    """A config from a website older than contract 1.4: no publish_all, no emergency cadence,
+    no emergency announcement."""
+    body = example_json([OCC], **overrides)
+    del body["publish_all"]
+    body["announcements"] = {k: v for k, v in body["announcements"].items() if k != "emergency_every_minutes"}
+    body["wording"] = dict(body["wording"], emergency={"open": "EMERGENCY NET open.", "close": "Emergency net CLOSED."})
+    return NetConfig.parse(body)
+
+
+def test_emergency_net_from_an_older_website_makes_no_announcements():
+    r = Run(older_site_config(announcements={"mode": "every", "count": None, "every_minutes": 3,
+                                             "include_new": True}), now=T0 - 2 * 60 * MINUTE)
     r.command("!net emergency 30")
     r.say("AI5KC: QNI AI5KC safe at home", r.now + MINUTE)
     r.until(T0 - 89 * MINUTE)
     assert [t for t, _ in r.sends()] == [-120, -90]
-    assert r.sends()[-1][1] == "Emergency net CLOSED. 1 stations checked in. Thank you. The channel is free."
     r.assert_valid()
+
+
+def test_emergency_net_announces_every_30_minutes_through_a_long_net():
+    r = Run(config(), now=T0 - 5 * 60 * MINUTE)
+    r.command("!net emergency 240")
+    r.until(T0 - 59 * MINUTE)
+    times = [t for t, _ in r.sends()]
+    assert times == [-300, -270, -240, -210, -180, -150, -120, -90, -60]   # open, 7 announcements, close
+    assert all(t.startswith("EMERGENCY NET until ") for _, t in r.sends()[1:-1])
+    r.assert_valid()
+
+
+def test_emergency_announcements_are_not_capped_at_ten():
+    r = Run(config(), now=T0 - 13 * 60 * MINUTE)
+    r.command("!net emergency 720")
+    r.until(T0 - 59 * MINUTE)
+    announcements = [t for _, t in r.sends() if t.startswith("EMERGENCY NET until ")]
+    assert len(announcements) == 23                                   # every 30 minutes for 12 hours
+    assert r.sends()[-1][1].startswith("Emergency net CLOSED.")
+
+
+def test_an_emergency_announcement_waits_for_a_quiet_minute():
+    r = Run(config(), now=T0 - 2 * 60 * MINUTE)
+    start = r.now
+    r.command("!net emergency 60")
+    for s in (29 * 60 + 30, 30 * 60 + 10, 30 * 60 + 50):              # traffic around the 30-minute mark
+        r.say(f"KJ5ERL: traffic {s}", start + s * 1000)
+    r.until(start + 40 * MINUTE)
+    (_, _), (when, text), = r.sends()[:2]
+    assert text.startswith("EMERGENCY NET until ")
+    assert start + (31 * 60 + 50) * 1000 <= T0 + when * MINUTE <= start + (32 * 60) * 1000   # a minute after the last
+
+
+def test_an_emergency_announcement_with_no_quiet_minute_is_skipped_and_logged():
+    r = Run(config(), now=T0 - 3 * 60 * MINUTE)
+    start = r.now
+    r.command("!net emergency 90")
+    for s in range(29 * 60, 46 * 60, 30):                             # busy from 29 to 46 minutes
+        r.say(f"KJ5ERL: traffic {s}", start + s * 1000)
+    r.until(start + 70 * MINUTE)
+    announced = [(t - (start - T0) / MINUTE) for t, x in r.sends() if x.startswith("EMERGENCY NET until ")]
+    assert announced == [60]                                          # the 30-minute one never found a gap
+    assert any("never quiet for a minute" in m for m in r.logs())
+
+
+@pytest.mark.parametrize("kind, published", [("drill", True), ("emergency", True), ("open", False)])
+def test_with_publishing_off_drill_and_emergency_traffic_is_still_published(kind, published):
+    r = Run(config(publish_messages=False), now=T0 - 2 * 60 * MINUTE)
+    r.command(f"!net {kind} 30")
+    r.say("KJ5ERL: Shelter at the high school needs water", r.now + MINUTE)
+    r.say("AI5KC: !net qni AI5KC James Castroville", r.now + 2 * MINUTE)
+    kinds = [e.data["kind"] for e in r.events("net.message")]
+    assert ("comment" in kinds) is published
+    assert "checkin" in kinds
+    r.assert_valid()
+
+
+def test_without_publish_all_an_older_websites_config_publishes_no_drill_traffic():
+    r = Run(older_site_config(publish_messages=False), now=T0 - 2 * 60 * MINUTE)
+    r.command("!net drill 30")
+    r.say("KJ5ERL: Shelter at the high school needs water", r.now + MINUTE)
+    assert "comment" not in [e.data["kind"] for e in r.events("net.message")]
 
 
 def test_open_net_runs_sixty_minutes_by_default_and_takes_the_scheduled_title():
@@ -584,6 +655,18 @@ def test_six_answers_a_minute_then_one_busy_notice_per_rush():
     assert all(len(f"{BOT}: {t}".encode()) <= 160 for _, t in r.answers())
 
 
+def test_a_control_confirmation_does_not_reset_a_spent_busy_notice():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net open 30", T0)
+    for i in range(ANSWERS_MAX + 1):                                  # six answers, then the busy notice
+        r.command("!net status", T0 + 1000 + i * 100, name=f"W{i}XYZ")
+    assert r.answers()[-1][1].startswith("@W6XYZ Busy:")
+    r.command("!net extend 15", T0 + 2000)                            # confirmed, past the cap
+    r.command("!net status", T0 + 3000, name="K1ABC")                 # the rush's notice is spent: silence
+    texts = [t for _, t in r.answers()]
+    assert texts[-1].startswith("@KJ5HST") and sum("Busy" in t for t in texts) == 1
+
+
 def test_a_command_over_the_limits_still_runs():
     r = Run(config(occurrences=[]), now=T0)
     for i in range(ANSWERS_MAX):
@@ -591,8 +674,10 @@ def test_a_command_over_the_limits_still_runs():
     r.command("!net open 30", T0 + 1000)
     r.command("!net extend 15", T0 + 2000)
     assert [e.data["closes_at"] for e in r.events("net.changed")] == [T0 + 1000 + 45 * MINUTE]
-    assert r.answers()[-1][1].startswith("@KJ5HST Busy:")           # the extend's answer became the notice
+    assert r.answers()[-1][1].startswith("@KJ5HST") and "Busy" not in r.answers()[-1][1]   # net control is told
     assert len(r.answers()) == ANSWERS_MAX + 1
+    r.command("!net status", T0 + 3000, name="W9XYZ")                # the rush still gets its one notice
+    assert r.answers()[-1][1].startswith("@W9XYZ Busy:")
     assert r.sends()[0][1].startswith("KD5DX Mesh Net roll call is OPEN")   # the net's own messages are not rationed
 
 

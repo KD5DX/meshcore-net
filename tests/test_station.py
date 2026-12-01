@@ -199,7 +199,7 @@ def test_a_drill_commanded_on_the_channel_runs_from_open_to_close_and_reaches_th
         await until(lambda: radio.replies)
         assert radio.replies[0][1] == "Commands go on the #mcarc-test channel now: send !net help there."
         st.put(ChannelMessage("AI5KC James: AI5KC James EL09oj #MCARCNET", int(T0) + 30, hops=3))
-        for _ in range(22):  # 11 minutes in 30-second steps, so the announcement falls due on time
+        for _ in range(22):  # 11 minutes in 30-second steps, past the drill's close
             clock.t += 30
             await asyncio.sleep(0.02)
         await until(lambda: any("CLOSED" in s for s, _ in radio.channel_sends))
@@ -208,7 +208,7 @@ def test_a_drill_commanded_on_the_channel_runs_from_open_to_close_and_reaches_th
         assert site.types()[:2] == ["command", "net.opened"]          # no pin since contract 1.3
         assert "key_fp" not in site.stored[1]["data"]
         assert [e["data"]["kind"] for e in site.stored.values() if e["type"] == "net.message"] == [
-            "bot", "checkin", "bot", "bot"]
+            "bot", "checkin", "bot"]                                     # a 10-minute drill: under its 30-minute cadence
         await until(lambda: site.heartbeats)
         assert site.heartbeats[-1]["radio"]["connected"] is True
         status = json.loads((tmp_path / "status.json").read_text())
