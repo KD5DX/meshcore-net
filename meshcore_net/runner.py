@@ -18,6 +18,9 @@ Around it run:
   console, which go into the queue like a direct message (a website without the console
   answers 404, and the station then asks only every 5 minutes);
 - **delivery** of the outbox (``site.Delivery``), woken whenever events are stored;
+- the **sleep watch** (``hostsleep.SleepWatch``), every 5 seconds: when the computer was
+  asleep it says so in the log, and the heartbeat goes at once, since a computer that wakes
+  for a few seconds may not stay up for the next one;
 - the **transmitter**, which keeps at least 2 seconds between the node's transmissions,
   holds them while the node is reconnecting (2 minutes at most: a late net message is
   worse than none), and drops everything queued on ``Silence``.
@@ -39,10 +42,12 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .engine import ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, Reply, Send, Sent, Silence, Tick
+from .hostsleep import SleepRecord, SleepWatch
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
 from .radio import Radio, RadioStatus
@@ -98,6 +103,39 @@ def system_clock_synced() -> bool:
     except (OSError, subprocess.SubprocessError):
         return True
     return out != "no"
+
+
+def source_commit(package_dir: Path | None = None) -> str | None:
+    """The git commit the station's code was loaded from, ``-dirty`` added when the checkout
+    had local changes. None when it runs from an installed copy (the package is not the
+    ``meshcore_net`` directory at the top of a git checkout) or git cannot say."""
+    here = (package_dir or Path(__file__).parent).resolve()
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, timeout=5)
+
+    try:
+        top = git("rev-parse", "--show-toplevel")
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != here.parent:
+            return None
+        head = git("rev-parse", "--short=7", "HEAD")
+        dirty = git("status", "--porcelain", "--untracked-files=no")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = head.stdout.strip()
+    if head.returncode != 0 or not sha:
+        return None
+    return f"{sha}-dirty" if dirty.returncode == 0 and dirty.stdout.strip() else sha
+
+
+def span(seconds: float) -> str:
+    """A length of time for a log line: "45 s", "2 min 05 s", "8 h 39 min"."""
+    s = int(round(seconds))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60:02d} s"
+    return f"{s // 3600} h {s % 3600 // 60:02d} min"
 
 
 class Transmitter:
@@ -165,7 +203,8 @@ class Station:
                  clock_synced: Callable[[], bool] = system_clock_synced,
                  tick_s: float = TICK_S, config_poll_s: float = CONFIG_POLL_S, heartbeat_s: float = HEARTBEAT_S,
                  send_gap_s: float = SEND_GAP_S, commands_poll_s: float = COMMANDS_POLL_S,
-                 commands_backoff_s: float = COMMANDS_BACKOFF_S):
+                 commands_backoff_s: float = COMMANDS_BACKOFF_S, sleep_watch: SleepWatch | None = None,
+                 commit: Callable[[], str | None] = source_commit):
         self.cfg = cfg
         self.clock = clock
         self.clock_synced = clock_synced
@@ -185,7 +224,12 @@ class Station:
         self.started = clock()
         self.last_heartbeat: Answer | None = None
         self._wake = asyncio.Event()
+        self._beat_now = asyncio.Event()
         self._health = Health()
+        self.sleep = sleep_watch or SleepWatch(wall=clock)
+        self.sleep.on_sleep = self._slept
+        self._source_commit = commit
+        self.commit: str | None = None  # read at start: the code this process runs
 
     # ---- the queue --------------------------------------------------------------------------
 
@@ -202,10 +246,14 @@ class Station:
         self.write_status()
 
     def _health_changed(self) -> None:
-        h = Health(radio="ok" if self.radio.status.connected else "down",
-                   internet="ok" if self.delivery.online and (self.last_heartbeat is None
-                                                              or self.last_heartbeat.status in (204, 401))
-                   else "down")
+        hb, last = self.last_heartbeat, self.delivery.last
+        if (hb is not None and hb.status == 401) or (last is not None and last.status == 401):
+            internet = "refused by the website"  # reachable, but nothing this station sends is kept
+        elif self.delivery.online and (hb is None or hb.status == 204):
+            internet = "ok"
+        else:
+            internet = "down"
+        h = Health(radio="ok" if self.radio.status.connected else "down", internet=internet)
         if h != self._health:
             self._health = h
             self.put(h)
@@ -266,6 +314,10 @@ class Station:
             log.error("the website's config is not what contract v1 promises (%s); keeping the copy this station "
                       "has", e)
             return None
+        if cfg.station is not None and cfg.station != self.cfg.station:
+            log.error("the website knows this station's credential as %r, but config.toml says station = %r: "
+                      "the website refuses every event under the wrong name. `meshcorenet doctor` explains",
+                      cfg.station, self.cfg.station)
         self.store.put("config", json.dumps(a.body, separators=(",", ":"), ensure_ascii=False))
         self.store.put("config_etag", a.etag or "")
         return cfg
@@ -312,19 +364,44 @@ class Station:
     def heartbeat_body(self) -> dict[str, Any]:
         r = self.radio.status
         net = self.engine.net if self.engine else None
-        return {"at": self.now_ms(), "uptime_s": int(self.clock() - self.started), "outbox": self.store.pending_count(),
-                "clock_synced": self.clock_synced(), "net": net["id"] if net else None, "commands": True,
-                "radio": {"connected": r.connected, "transport": r.transport, "firmware": r.firmware,
-                          "battery_mv": r.battery_mv}}
+        radio: dict[str, Any] = {"connected": r.connected, "transport": r.transport, "firmware": r.firmware,
+                                 "battery_mv": r.battery_mv, "channel_found": r.channel_slot is not None,
+                                 "problem": r.problem[:200] if r.problem else None}
+        if r.channel_slot is not None:
+            radio["channel_slot"] = r.channel_slot
+        body: dict[str, Any] = {"at": self.now_ms(), "uptime_s": int(self.clock() - self.started),
+                                "outbox": self.store.pending_count(), "clock_synced": self.clock_synced(),
+                                "net": net["id"] if net else None, "commands": True, "radio": radio,
+                                "host": self.sleep.record.heartbeat()}
+        if self.commit:
+            body["commit"] = self.commit[:50]
+        etag = self.store.get("config_etag")
+        if etag:
+            body["config_etag"] = etag[:100]
+        return body
 
     async def _heartbeat(self) -> None:
         while True:
+            self._beat_now.clear()
             self.last_heartbeat = await self.site.heartbeat(self.heartbeat_body())
             if self.last_heartbeat.status != 204:
                 log.debug("heartbeat: %s", self.last_heartbeat.reason)
             self._health_changed()
             self.write_status()
-            await asyncio.sleep(self.heartbeat_s)
+            try:
+                await asyncio.wait_for(self._beat_now.wait(), self.heartbeat_s)
+            except asyncio.TimeoutError:
+                pass
+
+    def _slept(self, asleep_s: float, record: SleepRecord) -> None:
+        """The sleep watch found the computer was asleep: say so, and tell the website now."""
+        began = (record.last_at or 0) / 1000
+        clock = lambda t: time.strftime("%H:%M:%S", time.localtime(t))  # noqa: E731
+        log.warning("the computer was asleep for %s, from about %s to %s: the station could neither hear the "
+                    "radio nor reach the website meanwhile (%d sleep(s) since it started)", span(asleep_s),
+                    clock(began), clock(began + asleep_s), record.sleeps)
+        self.write_status()
+        self._beat_now.set()
 
     async def _poll_commands(self) -> None:
         """Console commands. The website hands a command out on every poll until the station's
@@ -357,6 +434,8 @@ class Station:
         body = {
             "pid": os.getpid(), "version": __version__, "station": self.cfg.station, "site": self.cfg.site,
             "updated_at": self.now_ms(), "started_at": int(self.started * 1000), "clock_synced": self.clock_synced(),
+            "commit": self.commit, "config_etag": self.store.get("config_etag") or None,
+            "host": self.sleep.record.heartbeat(),
             "radio": {k: v for k, v in asdict(self.radio.status).items() if k != "changes"},
             "channel": self.engine.config.channel, "node_name": self.engine.node_name,
             "website": {"heartbeat": hb.status if hb else None, "heartbeat_reason": hb.reason if hb else None,
@@ -378,6 +457,7 @@ class Station:
 
     async def start(self) -> list[asyncio.Task]:
         """Everything up to the moment the station is running; returns its tasks."""
+        self.commit = self._source_commit()
         cfg = await self._first_config()
         self.engine = Engine(self.cfg.station, cfg, now=self.now_ms(), state=self.store.load_state(),
                              node_name=self.store.get("node_name") or None)
@@ -390,7 +470,7 @@ class Station:
         self.write_status()
         loops = {"input": self._consume, "clock": self._tick, "radio": self.radio.run, "transmitter": self.tx.run,
                  "delivery": self._deliver, "heartbeat": self._heartbeat, "config": self._poll_config,
-                 "commands": self._poll_commands}
+                 "commands": self._poll_commands, "sleep": self.sleep.run}
         return [asyncio.create_task(self._supervise(name, loop), name=name) for name, loop in loops.items()]
 
     async def _supervise(self, name: str, loop: Callable[[], Any]) -> None:

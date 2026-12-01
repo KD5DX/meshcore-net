@@ -1,4 +1,4 @@
-"""The config the club's website sends a station (contract v1.1, ``GET /config``).
+"""The config the club's website sends a station (contract v1.2, ``GET /config``).
 
 The schedule, wording, channel, tag, operators and the emergency net control list all come
 from the website, so the same install serves any club. ``NetConfig.parse`` is strict: a config that does not parse is
@@ -63,6 +63,9 @@ class NetConfig:
     wording: dict[str, Wording] = field(hash=False)
     occurrences: tuple[Occurrence, ...]
     generated_at: int = 0
+    # The station id the website knows this credential as (contract 1.2). None from a website
+    # older than 1.2.
+    station: str | None = None
 
     @property
     def node_name(self) -> str:
@@ -118,6 +121,7 @@ class NetConfig:
             wording=wording,
             occurrences=tuple(sorted(occurrences, key=lambda o: o.opens_at)),
             generated_at=r.get("generated_at", int),
+            station=r.get("station", str) if "station" in r.obj else None,
         )
 
 
