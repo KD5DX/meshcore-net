@@ -35,7 +35,7 @@ neither gets 401 and writes nothing.
 ### 1. A signature (the primary method)
 
 The station holds an Ed25519 key pair (RFC 8032). Its **public** key, 64 hex characters,
-is registered by an officer in Keystatic → *Net Stations*. The entry's name is the
+is registered by an officer in Keystatic → *Mesh Net Stations*. The entry's name is the
 station's id. The private key never leaves the station.
 
 Each request carries three headers:
@@ -71,7 +71,7 @@ or new lines. A malformed entry is skipped and logged.
 
 ### The station is the credential
 
-The station id comes from the credential: the Net Stations entry, or the token's entry.
+The station id comes from the credential: the Mesh Net Stations entry, or the token's entry.
 A body whose `station` field says anything else is refused with 400.
 
 ### 401 reasons
@@ -81,7 +81,7 @@ The 401 body is `{"error": "unauthorized", "reason": "<reason>"}`:
 | Reason | Meaning |
 |---|---|
 | `missing-credentials` | Neither credential was sent |
-| `unknown-key` | No active Net Stations entry has this fingerprint (or, for `/register`, the fingerprint is not that of the key in the body) |
+| `unknown-key` | No active Mesh Net Stations entry has this fingerprint (or, for `/register`, the fingerprint is not that of the key in the body) |
 | `bad-time` | `X-MeshCoreNet-Time` is not 13 digits (seconds?) |
 | `clock-skew` | The time is more than 5 minutes off: sync the station's clock |
 | `bad-signature` | The signature does not verify: wrong key, or the body, path or method changed |
@@ -286,7 +286,7 @@ key, which proves the sender holds it.
 - **200** `{"status": "registered", "station": "<id>"}`: the key is already an active Net
   Stations entry.
 - **202** `{"status": "pending", "fingerprint": "<fp>"}`: recorded, or already recorded,
-  for an officer to approve by copying the key into Net Stations. Repeating it adds
+  for an officer to approve by copying the key into Mesh Net Stations. Repeating it adds
   nothing.
 - **429** `{"error": "too-many-pending"}`: 20 are already pending.
 
@@ -303,7 +303,7 @@ first made.
 | [`fixtures/signing.json`](fixtures/signing.json) | Two **test-only** key pairs and three signed requests | The station's signing string, body hash and signature match each vector byte for byte (Ed25519 is deterministic) |
 
 ⚠️ The test keys' private halves are published, so they must never be registered. mcarc's
-Keystatic reader test fails if one appears in Net Stations.
+Keystatic reader test fails if one appears in Mesh Net Stations.
 
 ## Testing on mcarc.org's own code (in the mcarc repository)
 
@@ -313,7 +313,7 @@ Keystatic reader test fails if one appears in Net Stations.
 - **In workerd, against local D1** (never against a Cloudflare preview: previews use the
   production database):
   1. `npx wrangler d1 migrations apply mcarc-mesh --local`
-  2. Temporarily add a Net Stations entry `src/content/meshStations/kd5dx-test.yaml` with
+  2. Temporarily add a Mesh Net Stations entry `src/content/meshStations/kd5dx-test.yaml` with
      the test station key from `signing.json`. **Delete it afterwards.**
   3. Optionally put `MESH_STATION_TOKENS='name:<sha256>'` in `dist/server/.dev.vars`
      after building.

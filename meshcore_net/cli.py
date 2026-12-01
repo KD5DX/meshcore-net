@@ -60,7 +60,7 @@ RADIO_CHECK_S = 45
 UNAUTHORIZED_ADVICE = {
     "missing-credentials": "this station sent no credential: run `meshcorenet setup`",
     "unknown-key": "the website does not know this key yet: run `meshcorenet register`, then ask an officer to add "
-                   "the key to Net Stations",
+                   "the key to Mesh Net Stations",
     "bad-time": "this computer's clock is not sending epoch milliseconds: check the clock",
     "clock-skew": "this computer's clock is more than 5 minutes off: synchronise it (NTP)",
     "bad-signature": "the signature did not verify: is station.key the key the website has?",
@@ -207,7 +207,7 @@ def setup(args) -> int:
     except ValueError as e:
         print(f"meshcorenet: {e}", file=sys.stderr)
         return 2
-    station = args.station or ask("This station's id (its name in the website's Net Stations, e.g. kd5dx-1)",
+    station = args.station or ask("This station's id (its name in the website's Mesh Net Stations, e.g. kd5dx-1)",
                                   old.station if old else "")
     if not STATION_ID.fullmatch(station or ""):
         print(f"meshcorenet: {station!r} is not a station id (lowercase letters, digits and hyphens, e.g. kd5dx-1)",
@@ -229,7 +229,7 @@ def setup(args) -> int:
     print(f"  Station id   {station}")
     print(f"  Fingerprint  {key.fingerprint}")
     print(f"  Public key   {key.public_key}\n")
-    print("Next: an officer adds this station to the website (Keystatic -> Net Stations, named "
+    print("Next: an officer adds this station to the website (Keystatic -> Mesh Net Stations, named "
           f"{station}, with the public key above),\nor run `meshcorenet register` to send the key to the website "
           "for approval. Then `meshcorenet doctor`.")
     return 0
@@ -265,7 +265,7 @@ def register(args) -> int:
         print(f"Pending: the website has this station's key, waiting for an officer.\n"
               f"  Fingerprint  {site.key.fingerprint}   (read this out to the officer to confirm)\n"
               f"  Public key   {site.key.public_key}\n"
-              f"The officer adds it in Keystatic -> Net Stations, named {cfg.station}. Run `meshcorenet register` "
+              f"The officer adds it in Keystatic -> Mesh Net Stations, named {cfg.station}. Run `meshcorenet register` "
               "again afterwards: it says \"Registered\" once the website has deployed the change.")
         return 0
     if a.status == 429:
@@ -346,7 +346,7 @@ def doctor(args) -> int:
         else:
             fail("website", f"it knows this key as station {known!r}, but config.toml says station = "
                             f"{cfg.station!r}, so it refuses every event: set station = \"{known}\" in config.toml, "
-                            "or ask an officer to rename the Net Stations entry")
+                            "or ask an officer to rename the Mesh Net Stations entry")
         if netcfg and known is None:
             say(WARN, "station id", "the website is older than contract 1.2 and does not say which station it "
                                     "knows this key as")

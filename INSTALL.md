@@ -64,8 +64,8 @@ Any one of these:
 
 | Method | You | An officer |
 |---|---|---|
-| **Key in Keystatic** | Send the officer the public key that `setup` printed | Keystatic → *Net Stations* → new entry named after the station id, paste the public key, save |
-| **Self-register** | `meshcorenet register`, then read the fingerprint out to the officer | Copies the pending key into *Net Stations* the same way, after checking the fingerprint matches |
+| **Key in Keystatic** | Send the officer the public key that `setup` printed | Keystatic → *Mesh Net Stations* → new entry named after the station id, paste the public key, save |
+| **Self-register** | `meshcorenet register`, then read the fingerprint out to the officer | Copies the pending key into *Mesh Net Stations* the same way, after checking the fingerprint matches |
 | **Token** | Put `MESHCORENET_TOKEN=...` in `~/.config/meshcorenet/station.env` and set `token_env = "MESHCORENET_TOKEN"` in `config.toml` | The website's admin adds the token's SHA-256 to the Worker secret `MESH_STATION_TOKENS` (for testing) |
 
 The website takes a few minutes to deploy a Keystatic change. `meshcorenet register` says
@@ -81,7 +81,7 @@ Every line should be ✓. Each ✗ says what to fix. The usual ones:
 
 | doctor says | Fix |
 |---|---|
-| website: refused this station (unknown-key) | The key is not in *Net Stations* yet, or the deploy has not finished |
+| website: refused this station (unknown-key) | The key is not in *Mesh Net Stations* yet, or the deploy has not finished |
 | website: refused this station (clock-skew) | The computer's clock is off: check it has internet time (NTP) |
 | radio: ... isn't advertising / not found | A phone is connected to the node, or it is off or out of range |
 | radio: no USB serial device | Cable (some are power-only), or the node is not on USB companion firmware |
@@ -142,7 +142,7 @@ registered on a test website is not registered on the real one.
 - **A new computer:** **stop the old station first** (`sudo systemctl disable --now
   meshcorenet`, or `pkill -f "meshcorenet --home"`). Then either copy `~/.config/meshcorenet/`
   across (keep `station.key` private), or set up afresh and register the new key; an officer
-  then deletes the old *Net Stations* entry.
+  then deletes the old *Mesh Net Stations* entry.
 
 **Never run two stations for one club.** Each would run every net on the air and answer
 every command, and the website would hear everything twice. Nothing prevents it: the
