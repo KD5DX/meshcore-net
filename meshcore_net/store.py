@@ -48,7 +48,8 @@ MIGRATIONS: dict[int, str] = {
     """,
 }
 
-SENT_KEEP_MS = 30 * 24 * 3600 * 1000  # delivered events are kept this long, for `status`
+SENT_KEEP_MS = 30 * 24 * 3600 * 1000  # delivered events are kept this long, for `status` and the panel
+NET_EVENT_TYPES = ("net.opened", "net.changed", "net.message", "net.reception", "net.closed")
 
 
 class StoreError(RuntimeError):
@@ -187,6 +188,25 @@ class Store:
 
     def set_aside_count(self) -> int:
         return self.db.execute("SELECT COUNT(*) FROM outbox WHERE set_aside IS NOT NULL").fetchone()[0]
+
+    def net_events(self, net: str | None = None) -> list[dict]:
+        """Every stored event of one net, in the order they happened, delivered or not
+        (delivered events are kept 30 days): the net ``net``, or with None the net opened
+        most recently. Empty when there is none.
+
+        Events are matched by their ``net`` field, never by position: a net skipped while
+        another was open records its ``net.closed`` in the middle of that one, and ``seq``
+        is no cursor, since renumbering changes it. Read once, when the station starts."""
+        if net is None:
+            newest = self.db.execute("SELECT data FROM outbox WHERE type = 'net.opened' "
+                                     "ORDER BY at DESC, seq DESC LIMIT 1").fetchone()
+            if newest is None:
+                return []
+            net = json.loads(newest["data"]).get("net")
+        rows = self.db.execute("SELECT type, at, data FROM outbox WHERE type IN (?, ?, ?, ?, ?) ORDER BY at, seq",
+                               NET_EVENT_TYPES).fetchall()
+        events = ({"type": r["type"], "at": r["at"], "data": json.loads(r["data"])} for r in rows)
+        return [e for e in events if e["data"].get("net") == net]
 
     # ---- saved values (the website's config and its ETag) ------------------------------------
 

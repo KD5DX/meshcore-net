@@ -76,6 +76,7 @@ IDLE_DELIVERY_S = 30
 FIRST_CONFIG_RETRY_S = 30
 RESTART_MIN_S = 1.0  # a loop that failed waits this long before it runs again, doubling each time
 RESTART_MAX_S = 60.0  # ... up to this, and back to the minimum after a run this long without failing
+PANEL_LOG_EVERY_S = 60.0  # a panel hook that keeps failing is reported at most this often
 
 
 def console_commands(body: Any) -> list[ConsoleCommand]:
@@ -137,9 +138,11 @@ def source_commit(package_dir: Path | None = None) -> str | None:
 
 class Transmitter:
     def __init__(self, radio, gap_s: float = SEND_GAP_S, hold_s: float = HOLD_WHILE_DOWN_S,
-                 clock: Callable[[], float] = time.monotonic, on_sent: Callable[[Emit], None] | None = None):
+                 clock: Callable[[], float] = time.monotonic, on_sent: Callable[[Emit], None] | None = None,
+                 on_outcome: Callable[[Send | Reply, str], None] | None = None):
         self.radio = radio
         self.on_sent = on_sent  # told each channel message's record once the radio has taken it
+        self.on_outcome = on_outcome  # told what became of every send: "sent", "failed" or "dropped"
         self.gap_s = gap_s
         self.hold_s = hold_s
         self.clock = clock
@@ -154,7 +157,16 @@ class Transmitter:
     def silence(self) -> None:
         self.generation += 1
         while not self.queue.empty():
-            self.queue.get_nowait()
+            self._outcome(self.queue.get_nowait()[1], "dropped")
+
+    def _outcome(self, action: Send | Reply, result: str) -> None:
+        """Tell ``on_outcome`` (the panel). Whatever it raises is logged: it cannot stop a send."""
+        if self.on_outcome is None:
+            return
+        try:
+            self.on_outcome(action, result)
+        except Exception:  # noqa: BLE001
+            log.exception("could not report a send as %s", result)
 
     async def run(self) -> None:
         while True:
@@ -164,14 +176,17 @@ class Transmitter:
                     break
                 await asyncio.sleep(0.5)
             if gen != self.generation:
+                self._outcome(action, "dropped")
                 continue
             if not self.radio.status.connected:
                 log.warning("not sent (the node was away for %d s): %s", self.hold_s, action.text)
+                self._outcome(action, "dropped")
                 continue
             wait = self._last + self.gap_s - self.clock()
             if wait > 0:
                 await asyncio.sleep(wait)
             if gen != self.generation:
+                self._outcome(action, "dropped")
                 continue
             where = "on the channel" if isinstance(action, Send) else f"to {action.key}"
             try:
@@ -182,6 +197,7 @@ class Transmitter:
             except Exception as e:  # noqa: BLE001  (one send that raises must not stop the rest)
                 self._last = self.clock()
                 log.error("not sent %s (%s: %s): %s", where, type(e).__name__, e, action.text)
+                self._outcome(action, "failed")
                 continue
             self._last = self.clock()
             if ok:
@@ -189,9 +205,11 @@ class Transmitter:
                 log.info("sent %s: %s", where, action.text)
                 if isinstance(action, Send) and action.record is not None and self.on_sent is not None:
                     self.on_sent(action.record)
+                self._outcome(action, "sent")
             else:
                 log.warning("not sent %s: %s (%s)", where, action.text,
                             self.radio.status.problem or "the node did not accept it")
+                self._outcome(action, "failed")
 
 
 class Station:
@@ -215,7 +233,13 @@ class Station:
         self.delivery = Delivery(self.store, self.site, clock)
         self.radio = radio or Radio(cfg.radio, self.put, clock_synced=clock_synced, on_change=self._radio_changed)
         self.radio.on_change = self._radio_changed
-        self.tx = Transmitter(self.radio, gap_s=send_gap_s, on_sent=lambda record: self.put(Sent(record)))
+        self.tx = Transmitter(self.radio, gap_s=send_gap_s, on_sent=lambda record: self.put(Sent(record)),
+                              on_outcome=self._send_outcome)
+        # The station's own page (panel.py), when config.toml turns it on. None otherwise, and
+        # whenever it could not start: the station runs the same with or without it.
+        self.panel: Any = None
+        self._panel_failures = 0
+        self._panel_reported = -1e9
         self.queue: asyncio.Queue = asyncio.Queue()
         self.engine: Engine | None = None
         self.started = clock()
@@ -244,6 +268,11 @@ class Station:
             self.put(NodeName(status.node_name))
         self._health_changed()
         self.write_status()
+
+    @property
+    def health(self) -> Health:
+        """The radio and the website as the engine was last told (``!net status`` says this)."""
+        return self._health
 
     def _health_changed(self) -> None:
         hb, last = self.last_heartbeat, self.delivery.last
@@ -278,6 +307,28 @@ class Station:
                 getattr(log, a.level, log.info)(a.message)
             if isinstance(a, Emit) and a.type in ("net.opened", "net.closed"):
                 self.write_status()
+        # Only now, with every send already handed to the transmitter, and guarded: the panel
+        # looks at what happened and can never stop it from happening.
+        self._panel_hook("observe", lambda panel: panel.observe(inp, actions, at))
+
+    def _send_outcome(self, action: Send | Reply, result: str) -> None:
+        self._panel_hook("outcome", lambda panel: panel.outcome(action, result))
+
+    def _panel_hook(self, what: str, call: Callable[[Any], Any]) -> None:
+        """Run one of the panel's hooks. The panel must never cost the net anything: whatever
+        it raises is logged, at most once a minute with a count, and the station carries on."""
+        if self.panel is None:
+            return
+        try:
+            call(self.panel)
+        except Exception:  # noqa: BLE001
+            self._panel_failures += 1
+            now = time.monotonic()
+            if now - self._panel_reported >= PANEL_LOG_EVERY_S:
+                self._panel_reported = now
+                log.exception("the panel's %s failed (%d time(s) since the last report); the station carries on",
+                              what, self._panel_failures)
+                self._panel_failures = 0
 
     async def _consume(self) -> None:
         while True:
@@ -463,6 +514,7 @@ class Station:
         cfg = await self._first_config()
         self.engine = Engine(self.cfg.station, cfg, now=self.now_ms(), state=self.store.load_state(),
                              node_name=self.store.get("node_name") or None)
+        self._panel_hook("attach", lambda panel: panel.attach())  # before the first input: it misses nothing
         self.radio.use_channel(cfg.channel)
         self.handle(Tick(clock_synced=self.clock_synced()), self.now_ms())
         fresh = await self.fetch_config()
