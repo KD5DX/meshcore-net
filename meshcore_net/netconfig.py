@@ -160,26 +160,26 @@ def _strings(items: list, path: str) -> list[str]:
 
 # mcarc.org's defaults (mcarc src/utils/mesh-net.ts, MESH_NET_DEFAULTS). In service the wording
 # comes from the website; these are here so the simulator speaks the way the club's site does.
-_ANNOUNCE = "{net} roll call: {left} min left, {count} in. Check in with {tag} or QNI. {new}"
+_ANNOUNCE = "{net} roll call: {left} min left, {count} in. Check in: !net qni CALL NAME CITY. {new}"
 _CLOSE = "{net} roll call CLOSED. {count} checked in: {calls}. 73! {url}"
 EXAMPLE_WORDING = {
     "scheduled": {
-        "open": "{net} roll call is OPEN until {until}. Check in: CALL NAME CITY {tag} (or QNI). No license needed. {url}",
+        "open": "{net} roll call is OPEN until {until}. Check in: !net qni CALL NAME CITY. No license needed. {url}",
         "announce": _ANNOUNCE,
         "close": _CLOSE,
     },
     "open": {
-        "open": "{net} roll call is OPEN until {until}. Check in: CALL NAME CITY {tag} (or QNI). {url}",
+        "open": "{net} roll call is OPEN until {until}. Check in: !net qni CALL NAME CITY. {url}",
         "announce": _ANNOUNCE,
         "close": _CLOSE,
     },
     "drill": {
-        "open": "DRILL: {net} roll call is OPEN until {until}. This is a drill. Check in: CALL NAME CITY {tag} or QNI",
+        "open": "DRILL: {net} roll call is OPEN until {until}. This is a drill. Check in: !net qni CALL NAME CITY",
         "announce": "DRILL roll call: {left} min left, {count} in. {new}",
         "close": "DRILL: {net} roll call CLOSED. {count} checked in: {calls}. 73!",
     },
     "emergency": {
-        "open": "EMERGENCY NET open on this channel. Roll call: CALL NAME CITY {tag} or QNI + status. "
+        "open": "EMERGENCY NET open on this channel. Roll call: !net qni CALL NAME CITY STATUS. "
                 "Keep the channel clear for traffic.",
         "close": "Emergency net CLOSED. {count} stations checked in. Thank you.",
     },

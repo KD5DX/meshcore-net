@@ -11,16 +11,16 @@ TWELVE = ["KJ5HST", "AI5KC", "KJ5NZT", "GED-1", "N5ABC", "W5XYZ", "KF5QRS", "AC5
 
 
 def test_the_designs_measured_sizes():
-    # Design §6.5 measured the default wording with the "KD5DX NetBot: " prefix.
+    # The default wording with the "KD5DX NetBot: " prefix (design §6.5), since check-ins became !net qni.
     s = EXAMPLE_WORDING["scheduled"]
     opening = render(s["open"], VALUES, sender=BOT)
-    assert opening == ("MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: CALL NAME CITY #MCARCNET (or QNI). "
+    assert opening == ("MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: !net qni CALL NAME CITY. "
                        "No license needed. mcarc.org/nets/mesh")
-    assert channel_bytes(BOT, opening) == 145
+    assert channel_bytes(BOT, opening) == 135
     o = render(EXAMPLE_WORDING["open"]["open"], VALUES, sender=BOT)
-    assert channel_bytes(BOT, o) == 126
+    assert channel_bytes(BOT, o) == 116
     e = render(EXAMPLE_WORDING["emergency"]["open"], VALUES, sender=BOT)
-    assert channel_bytes(BOT, e) == 138
+    assert channel_bytes(BOT, e) == 128
 
 
 def test_closing_with_twelve_real_callsigns_shortens_the_roll():
@@ -82,15 +82,15 @@ def test_measured_in_utf8_bytes():
 def test_template_details():
     assert render("{net}: {nope} {", VALUES, sender=BOT) == "MCARC Mesh Net: {nope} {"   # left as written
     a = render(EXAMPLE_WORDING["scheduled"]["announce"], VALUES, sender=BOT, lists={"new": []})
-    assert a == "MCARC Mesh Net roll call: 30 min left, 12 in. Check in with #MCARCNET or QNI."   # no stray space
+    assert a == "MCARC Mesh Net roll call: 30 min left, 12 in. Check in: !net qni CALL NAME CITY."   # no stray space
     a = render(EXAMPLE_WORDING["scheduled"]["announce"], VALUES, sender=BOT, lists={"new": ["AI5KC", "GED-1"]})
-    assert a.endswith("or QNI. New: AI5KC GED-1")
+    assert a.endswith("CITY. New: AI5KC GED-1")
     # An officer's own template may put an empty list mid-sentence.
     assert render("{count} in. {new} Check in with {tag}.", VALUES, sender=BOT,
                   lists={"new": []}) == "12 in. Check in with #MCARCNET."
 
 
-def test_chunk_for_direct_message_replies():
+def test_chunk_for_the_consoles_roll_call():
     calls = [f"KJ5{chr(65 + i % 26)}{chr(65 + i // 26)}T" for i in range(40)]
     parts = chunk("Roll call (40):", calls)
     assert len(parts) > 1 and parts[0].startswith("Roll call (40): ")

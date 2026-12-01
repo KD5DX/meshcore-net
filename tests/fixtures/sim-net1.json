@@ -146,9 +146,9 @@
           "at": 1795483800000,
           "data": {
             "net": "kd5dx-test:1795483800000",
-            "msg": "98b03e7fb34abb63",
+            "msg": "5854b75fb0ec3eea",
             "sender": "KD5DX NetBot",
-            "text": "MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: CALL NAME CITY #MCARCNET (or QNI). No license needed. mcarc.org/nets/mesh",
+            "text": "MCARC Mesh Net roll call is OPEN until 8:30 PM. Check in: !net qni CALL NAME CITY. No license needed. mcarc.org/nets/mesh",
             "kind": "bot",
             "station": "KD5DX",
             "grid": null,
@@ -484,9 +484,9 @@
           "at": 1795485600000,
           "data": {
             "net": "kd5dx-test:1795483800000",
-            "msg": "84ffdda40a9375de",
+            "msg": "5d4ed60d8dea4d1c",
             "sender": "KD5DX NetBot",
-            "text": "MCARC Mesh Net roll call: 30 min left, 3 in. Check in with #MCARCNET or QNI. New: AI5KC GED-1 KJ5NZT",
+            "text": "MCARC Mesh Net roll call: 30 min left, 3 in. Check in: !net qni CALL NAME CITY. New: AI5KC GED-1 KJ5NZT",
             "kind": "bot",
             "station": "KD5DX",
             "grid": null,
