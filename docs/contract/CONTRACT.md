@@ -343,4 +343,5 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - Commands move from direct messages to the net channel (`!net open 30`, `!net status`, …),
   at the club's request. A `command` event has no `key_fp` (it is optional from 1.3), and
   `operator.pinned` is no longer sent. A site from before 1.3 refuses a `command` without
-  `key_fp`, so the site is updated first.
+  `key_fp`; the station sets that one event aside and delivers the rest, so the only loss
+  while the site is older is the record of those commands.
