@@ -1,7 +1,7 @@
-"""The config the club's website sends a station (contract v1, ``GET /config``).
+"""The config the club's website sends a station (contract v1.1, ``GET /config``).
 
-The schedule, wording, channel, tag and operators all come from the website, so the same
-install serves any club. ``NetConfig.parse`` is strict: a config that does not parse is
+The schedule, wording, channel, tag, operators and the emergency net control list all come
+from the website, so the same install serves any club. ``NetConfig.parse`` is strict: a config that does not parse is
 refused and the station keeps running from the copy it has, which is what the contract
 asks of a 503 too (never read a broken config as "no nets").
 """
@@ -53,6 +53,10 @@ class NetConfig:
     checkin_tag: str
     live_url: str
     operators: tuple[str, ...]
+    # The only callsigns that may open, extend, close or stop an emergency net (contract 1.1).
+    # None when the website is older than 1.1 and does not send the list: emergency nets are
+    # then open to every operator, as they were before.
+    emergency_operators: tuple[str, ...] | None
     hidden_stations: tuple[str, ...]
     publish_messages: bool
     announcements: Announcements
@@ -107,6 +111,7 @@ class NetConfig:
             checkin_tag=r.get("checkin_tag", str),
             live_url=r.get("live_url", str),
             operators=tuple(c.upper() for c in _strings(r.get("operators", list), "config.operators")),
+            emergency_operators=_emergency_operators(r),
             hidden_stations=tuple(_strings(r.get("hidden_stations", list), "config.hidden_stations")),
             publish_messages=r.get("publish_messages", bool),
             announcements=announcements,
@@ -128,6 +133,17 @@ class _Reader:
         if not ok:
             raise ConfigError(f"{self.path}.{key}: must be {kind.__name__}")
         return v
+
+
+def _emergency_operators(r: _Reader) -> tuple[str, ...] | None:
+    """Optional (added in contract 1.1), but never empty: the website answers 503 rather than
+    send an empty list, so an empty one is a broken config, and the station keeps its copy."""
+    if "emergency_operators" not in r.obj:
+        return None
+    calls = tuple(c.upper() for c in _strings(r.get("emergency_operators", list), "config.emergency_operators"))
+    if not calls:
+        raise ConfigError("config.emergency_operators: must name at least one callsign")
+    return calls
 
 
 def _strings(items: list, path: str) -> list[str]:
@@ -177,6 +193,7 @@ def example_json(occurrences: list[dict] | None = None, **overrides: Any) -> dic
         "checkin_tag": "#MCARCNET",
         "live_url": "mcarc.org/nets/mesh",
         "operators": ["KD5DX", "KJ5HST"],
+        "emergency_operators": ["KJ5HST"],
         "hidden_stations": [],
         "publish_messages": True,
         "announcements": {"mode": "count", "count": 1, "every_minutes": None, "include_new": True},

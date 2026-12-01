@@ -20,6 +20,7 @@ def test_parses_the_contract_example():
     cfg = NetConfig.parse(contract_example())
     assert cfg.channel == "#mcarc" and cfg.checkin_tag == "#MCARCNET"
     assert cfg.operators == ("KD5DX", "N0CALL")
+    assert cfg.emergency_operators == ("N0CALL",)
     assert cfg.announcements.mode == "count" and cfg.announcements.count == 1
     assert cfg.announcements.every_minutes is None
     assert cfg.wording["emergency"].announce is None
@@ -35,6 +36,14 @@ def test_example_and_ordering():
     cfg = NetConfig.parse(example_json([later, sooner], operators=["kd5dx", "kj5hst"]))
     assert [o.date for o in cfg.occurrences] == ["2026-12-07", "2026-12-14"]
     assert cfg.operators == ("KD5DX", "KJ5HST")
+
+
+def test_the_emergency_list_is_upper_cased_and_optional_for_an_older_website():
+    assert NetConfig.parse(example_json(emergency_operators=["kj5hst", "n5vys"])).emergency_operators == (
+        "KJ5HST", "N5VYS")
+    older = example_json()
+    del older["emergency_operators"]
+    assert NetConfig.parse(older).emergency_operators is None
 
 
 def broken(path: str, value) -> dict:
@@ -64,6 +73,9 @@ def broken(path: str, value) -> dict:
     ("occurrences.0.opens_at", "soon", "config.occurrences[0].opens_at: must be int"),
     ("operators", ["KD5DX", 7], "config.operators: must be a list of strings"),
     ("publish_messages", None, "config.publish_messages: must be bool"),
+    ("emergency_operators", ["N0CALL", 7], "config.emergency_operators: must be a list of strings"),
+    ("emergency_operators", "N0CALL", "config.emergency_operators: must be list"),
+    ("emergency_operators", [], "config.emergency_operators: must name at least one callsign"),
 ])
 def test_refuses_a_broken_config(path, value, message):
     with pytest.raises(ConfigError, match=re.escape(message)):

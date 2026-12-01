@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1
+# MeshCoreNet station API: contract v1.1
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -126,6 +126,7 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   "checkin_tag": "#MCARCNET",
   "live_url": "mcarc.org/nets/mesh",
   "operators": ["KD5DX", "N0CALL"],
+  "emergency_operators": ["N0CALL"],
   "hidden_stations": [],
   "publish_messages": true,
   "announcements": { "mode": "count", "count": 1, "every_minutes": null, "include_new": true },
@@ -143,8 +144,14 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
 ```
 
 - `operators`: the callsigns that may command the station by direct message, and the
-  callsigns the website's console accepts. Officers set the list. Left blank, it is the
-  club call and every member callsign.
+  callsigns the website's console accepts: the club call and every member callsign.
+- `emergency_operators` (1.1): the only callsigns that may open an emergency net, or
+  extend, close or stop one while it is open, by direct message or from the console.
+  Officers set the list, and the club call is on it only if they list it. It is never
+  empty: rather than send an empty list, the site answers 503. The station refuses such a
+  command from anyone else with *"Emergency nets are limited to the club's emergency net
+  control list."* A config without the field (from a site older than 1.1) leaves emergency
+  nets to every operator, as before.
 - `announcements`: `count` is set only in `count` mode and `every_minutes` only in `every`
   mode. The other one is `null`.
 - `occurrences`: every ACTIVE mesh net for the next 8 weeks, sorted by `opens_at`. A net
@@ -187,9 +194,9 @@ At most **100 events** and **256 KB**. Each event is
 | `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
 | `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
-| `command` | `from_call`, `key_fp` (hex), `text` ≤ 500, `accepted` (bool), `reason?` |
+| `command` | `from_call`, `key_fp` (hex), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`unknown-node`/`not-an-operator`/`key-mismatch`, and from 1.1 `not-emergency-control`) |
 | `operator.pinned` | `call`, `key_fp` (hex) |
-| `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty) |
+| `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, a net already open or no net open, and `reply` says why) |
 
 A `net.changed` for a net the site has no row for changes no row. Send `net.opened` first.
 The outbox's order does that.
@@ -229,7 +236,10 @@ station then asks only every 5 minutes.
   station runs it exactly as it would run an operator's direct message.
 - `by` is the officer's callsign. The website has already checked who sent the command
   (a person who may edit the club's website, using a callsign on the config's
-  `operators`), so the station does not check it again. The net's `opened_by` is `by`.
+  `operators`, and for an emergency net one on `emergency_operators`), so the station
+  does not check `operators` again. It does check `emergency_operators` (1.1), because
+  its own net is the one that counts: what the website last heard may be seconds old.
+  The net's `opened_by` is `by`.
 - The list holds the station's commands that have no result yet and have not expired,
   oldest first. **A command expires 2 minutes after it was queued**, so a station that was
   offline never runs a stale command when it returns.
@@ -285,3 +295,11 @@ Keystatic reader test fails if one appears in Net Stations.
 `schema: 1` is in every body. A body with any other `schema` is refused with 400, and
 nothing is written. Within schema 1, new event types and new optional fields may be
 added. Anything that changes the meaning of an existing field is schema 2.
+
+**1.1** (December 2026), all within schema 1:
+- `GET /config` gains `emergency_operators`. A station from before 1.1 ignores it, and
+  with it the restriction.
+- `console.command` gains `accepted?`. A site from before 1.1 stores it as sent.
+- The station checks a console command against `emergency_operators` when it opens an
+  emergency net or acts on one, and a refused direct message's `command` event gives
+  `reason: "not-emergency-control"`.
