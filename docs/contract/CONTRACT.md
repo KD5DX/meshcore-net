@@ -165,7 +165,9 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   `net.message` (`comment`), or only check-ins and the station's own messages.
 - `publish_all` (1.4): the net kinds whose every channel message is sent, whatever
   `publish_messages` says. mcarc.org sends `["drill", "emergency"]`: in an emergency net the
-  traffic is the record. A config without it (from a site older than 1.4) means `[]`.
+  traffic is the record. A config without it (from a site older than 1.4) means `[]`. (A
+  `drill` is what people are told is an *EmCom exercise*, opened by `!net exercise` or
+  `!net drill`; the kind's name in the contract does not change.)
 - `announcements`: `count` is set only in `count` mode and `every_minutes` only in `every`
   mode. The other one is `null`. `emergency_every_minutes` (1.4) is the drill and
   emergency cadence: those nets announce that often for as long as they run, with no cap on
