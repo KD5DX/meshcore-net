@@ -8,12 +8,21 @@ clock or does I/O, every rule can be tested by feeding inputs at chosen times.
 
 A net's life (design §6.3): ``idle → open → closed``, one net at a time. Scheduled nets
 come from the website's occurrences; ``open``, ``drill`` and ``emergency`` nets are started
-by an operator's direct message or the website's console. An emergency net takes a callsign
-on the website's emergency net control list, to open it and to extend, close or stop it. The engine's whole state is ``Engine.state``, plain JSON:
-the store saves it after every input, and a restart passes it back, so a restart inside an
-open window resumes silently and never loses a net.
+by a member's ``!net`` command on the net channel, or from the website's console. An
+emergency net takes a callsign on the website's emergency net control list, to open it and
+to extend, close or stop it.
 
-The events are contract v1.1 (docs/contract/CONTRACT.md) without their ``seq``: the outbox
+The station answers ``!net`` commands on the channel, within airtime limits: a question or
+a refusal is answered once per sender per command word every 10 minutes, and there are at
+most 6 answers in any 10 minutes. It never answers a check-in during a net. Commands and
+their answers are not part of a net's record. A direct message gets only a pointer to the
+channel.
+
+The engine's whole state is ``Engine.state``, plain JSON: the store saves it after every
+input, and a restart passes it back, so a restart inside an open window resumes silently and
+never loses a net.
+
+The events are contract v1.3 (docs/contract/CONTRACT.md) without their ``seq``: the outbox
 numbers them as it stores them.
 """
 
@@ -25,8 +34,9 @@ from typing import Any, Union
 
 from . import schedule
 from .announce import chunk, format_until, render
-from .auth import KEY_MISMATCH, NOT_AN_OPERATOR, UNKNOWN_NODE, authorize
-from .checkin import find_grid, has_position, identify, is_checkin, location, message_id, split_sender
+from .auth import NOT_AN_OPERATOR, operator_call
+from .checkin import (QUOTES, callsigns, find_grid, has_position, identify, is_checkin, location, message_id,
+                      split_sender)
 from .contract import EPOCH_MS_MAX, EPOCH_MS_MIN
 from .netconfig import NetConfig, Occurrence
 from .paths import FORWARDING_TYPES, Node, resolve
@@ -40,14 +50,22 @@ ANNOUNCE_LATENESS = MINUTE  # an announcement overdue by more than this (the sta
 NODE_REFRESH = 24 * 60 * MINUTE  # an unchanged repeater is published again once a day
 HANDLED_KEEP = 35 * 24 * 60 * MINUTE
 CONSOLE_KEEP = 200  # console command ids remembered, so a command the website hands out twice runs once
+COMMANDS_KEEP = 200  # channel command ids remembered, so a command the mesh delivers twice runs once
 
-HELP = "Cmds: NET OPEN|DRILL|EMERGENCY [min], NET EXTEND min, NET CLOSE, NET STOP, NET ROLLCALL, NET STATUS"
+# Every answer on the channel floods every repeater in range, so answers are rationed.
+ANSWER_COOLDOWN = 10 * MINUTE  # a question or a refusal: one answer per sender per command word in this time
+ANSWER_WINDOW = 10 * MINUTE
+ANSWERS_MAX = 6  # answers on the channel in any ANSWER_WINDOW, all senders together
+
+CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP")  # these take a member's callsign
+HELP = ("Cmds: !net open|drill|emergency [min], extend min, close, stop, status, rollcall, help. "
+        "Check in: !net qni CALL NAME CITY")
+VISITOR_HELP = "This is {bot}, the club's net station. During a net, check in with: !net qni CALL NAME CITY. {url}"
+DM_POINTER = "Commands go on the {channel} channel now: send !net help there."
 NOT_EMERGENCY_CONTROL = "not-emergency-control"  # a ``command`` event's reason (contract 1.1)
 EMERGENCY_ONLY = "Emergency nets are limited to the club's emergency net control list."
 REFUSED = {
-    UNKNOWN_NODE: "Refused: this station has no advert from your node yet. Send a flood advert.",
-    NOT_AN_OPERATOR: "Not authorized: your node name must include an operator's callsign.",
-    KEY_MISMATCH: "Refused: that callsign is pinned to another node's key.",
+    NOT_AN_OPERATOR: "Not authorized: your node name must include a member's callsign.",
     NOT_EMERGENCY_CONTROL: EMERGENCY_ONLY,
 }
 
@@ -81,6 +99,8 @@ class Heard:
 
 @dataclass(frozen=True)
 class DirectMessage:
+    """A direct message to the station. Not a command (contract 1.3): the sender is pointed
+    to the channel."""
     key: str  # the sender's 6-byte public-key prefix, 12 hex
     text: str
 
@@ -88,7 +108,7 @@ class DirectMessage:
 @dataclass(frozen=True)
 class ConsoleCommand:
     """A command an officer queued on the club's website console (``GET /commands``). The
-    website has already checked who sent it, so it runs like an operator's direct message,
+    website has already checked who sent it, so it runs like a member's command on the channel,
     except that the answers go back to the website instead of out on the radio. Only the
     emergency net control list is checked again here, against the net this station has open."""
     id: int  # the website's command id
@@ -134,7 +154,8 @@ Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert
 class Send:
     """Post on the net channel. The radio sends it with ``sender_ts`` so that the station's
     own message, heard back from repeaters, matches the id it was published under. ``record``
-    is its ``net.message``, for the website only once the radio has taken it (``Sent``)."""
+    is its ``net.message``, for the website only once the radio has taken it (``Sent``). An
+    answer to a command has none: it is not part of the net's record."""
     text: str
     sender_ts: int
     record: Emit | None = field(default=None, hash=False)
@@ -142,6 +163,7 @@ class Send:
 
 @dataclass(frozen=True)
 class Reply:
+    """A direct message to one node: only ever the pointer to the channel."""
     key: str
     text: str
 
@@ -168,17 +190,21 @@ class Log:
 Action = Union[Send, Reply, Silence, Emit, Log]
 
 
-QUOTES = "\"'`‘’‚‛“”„‟«»‹›"
+def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | None]:
+    """``!net open 30`` or ``NET OPEN 30`` → ("OPEN", "30"); ``!net`` alone is help.
 
+    On the net channel (``bang``) only ``!net`` starts a command, because there "net" is a
+    word people say ("net starts at 7:30"). The website's console sends ``NET …`` and may
+    send the ``!`` too.
 
-def parse_command(text: str) -> tuple[str | None, str | None]:
-    """``NET OPEN 30`` → ("OPEN", "30"). Anything not starting with NET is not a command.
-
-    Quote marks around the whole message are dropped: an operator who copies a command
-    from instructions that quote it sends ``“NET DRILL 10”`` (a phone turns the quotes
-    curly), and treating that as chat would ignore the command without a word."""
+    Quote marks around the whole message are dropped: someone who copies a command from
+    instructions that quote it sends ``“!net drill 10”`` (a phone turns the quotes curly),
+    and treating that as chat would ignore the command without a word."""
     parts = (text or "").strip().strip(QUOTES).split()
-    if not parts or parts[0].upper() != "NET":
+    if not parts:
+        return None, None
+    word = parts[0].upper()
+    if word != "!NET" and (bang or word != "NET"):
         return None, None
     if len(parts) == 1:
         return "HELP", None
@@ -202,13 +228,18 @@ class Engine:
         self.health = Health()
         self._pending: list[Action] = []
         if state is None:
+            # "pins" is no longer used (contract 1.3); it stays so that older code still loads this state.
             self.s: dict[str, Any] = {"v": STATE_VERSION, "since": now, "handled": {}, "orphans": [], "pins": {},
-                                      "nodes": {}, "published": {}, "net": None, "console": []}
+                                      "nodes": {}, "published": {}, "net": None, "console": [], "commands": [],
+                                      "answered": {}, "answers": []}
         else:
             if state.get("v") != STATE_VERSION:
                 raise ValueError(f"engine state version {state.get('v')!r} is not {STATE_VERSION}")
             self.s = copy.deepcopy(state)
             self.s.setdefault("console", [])  # state saved before console commands existed
+            self.s.setdefault("commands", [])  # ... and before commands came on the channel
+            self.s.setdefault("answered", {})
+            self.s.setdefault("answers", [])
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -262,6 +293,7 @@ class Engine:
         self.s["orphans"] = [o for o in self.s["orphans"] if not self._dealt_with(o["opens_at"])]
         cutoff = now - HANDLED_KEEP
         self.s["handled"] = {k: v for k, v in self.s["handled"].items() if v >= cutoff}
+        self.s["answered"] = {k: v for k, v in self.s["answered"].items() if now - v < ANSWER_COOLDOWN}
         return out
 
     def _dealt_with(self, opens_at: int) -> bool:
@@ -401,12 +433,17 @@ class Engine:
     # ---- the channel ------------------------------------------------------------------------
 
     def _channel(self, m: ChannelMessage, now: int) -> list[Action]:
-        net = self.net
-        if not net:
-            return []  # outside a net, channel chatter is not logged
         sender, body = split_sender(m.text)
         if sender == self.node_name:
             return []
+        verb, arg = parse_command(body, bang=True)
+        if verb is not None and verb != "QNI":
+            return self._channel_command(m, sender, body, verb, arg, now)
+        net = self.net
+        if not net:
+            if verb == "QNI":
+                return self._checkin_with_no_net(m, sender, now)
+            return []  # outside a net, channel chatter is not logged
         mid = message_id(m.sender_ts, m.text)
         if mid in net["seen"]:
             return []  # the same message again: a resend changes the packet, not the id
@@ -474,26 +511,130 @@ class Engine:
     # ---- commands ---------------------------------------------------------------------------
 
     def _direct(self, dm: DirectMessage, now: int) -> list[Action]:
-        verb, arg = parse_command(dm.text)
-        if verb is None:
-            return []  # direct-message replies go only to commands
+        """A direct message is not a command (contract 1.3). Its sender is pointed to the
+        channel, at most once every 10 minutes."""
         key = dm.key.lower()
+        if not self._due(f"dm:{key}", now):
+            return []
+        self.s["answered"][f"dm:{key}"] = now
         node = self._node_keyed(key)
-        decision = authorize(node.name if node else None, key, self.config.operators, self.s["pins"])
-        accepted, reason = decision.accepted, decision.reason
-        if accepted and self._emergency_refused(verb, decision.call):
-            accepted, reason = False, NOT_EMERGENCY_CONTROL
-        from_call = decision.call or ((node.name if node else "") or "unknown")[:20]
-        out: list[Action] = [Emit("command", now, {"from_call": from_call, "key_fp": key, "text": dm.text[:500],
-                                                   "accepted": accepted, "reason": reason})]
-        if decision.pin:
-            self.s["pins"][decision.call] = key
-            out.append(Emit("operator.pinned", now, {"call": decision.call, "key_fp": key}))
-        if not accepted:
-            return out + [Log("warning", f"refused {dm.text!r} from {key} ({from_call}): {reason}"),
-                          Reply(key, REFUSED[reason])]
-        actions, replies, _ = self._command(verb, arg, decision.call, now)
-        return out + actions + [Reply(key, text) for text in replies]
+        return [Log("info", f"direct message from {key} ({node.name if node else 'no advert heard'}): "
+                            f"{dm.text[:60]!r}; pointed to the channel"),
+                Reply(key, DM_POINTER.format(channel=self.config.channel))]
+
+    def _channel_command(self, m: ChannelMessage, sender: str, body: str, verb: str, arg: str | None,
+                         now: int) -> list[Action]:
+        """A ``!net`` command heard on the net channel: run it once, tell the website, and
+        answer on the channel."""
+        if not self._first_time(m):
+            return []
+        call = operator_call(sender, self.config.operators)
+        who = call or self._who(sender)
+        reason = None
+        if verb in CONTROL:
+            if call is None:
+                reason = NOT_AN_OPERATOR
+            elif self._emergency_refused(verb, call):
+                reason = NOT_EMERGENCY_CONTROL
+        out: list[Action] = [Emit("command", now, {"from_call": who[:20], "text": body[:500],
+                                                   "accepted": reason is None, "reason": reason})]
+        if reason:
+            out.append(Log("warning", f"refused {body!r} on the channel from {sender!r}: {reason}"))
+            return out + self._answer(sender, who, verb, REFUSED[reason], now)
+        if verb == "STATUS":
+            return out + self._answer(sender, who, verb, self._status(now, visible=True), now)
+        if verb in ("ROLLCALL", "ROSTER"):
+            if not self.net:
+                return out + self._answer(sender, who, verb, "No net open.", now)
+            calls = [c["station"] for c in self._visible(self.net["checkins"])]
+            return out + self._answer(sender, who, verb, f"Roll call ({len(calls)}): {{calls}}", now,
+                                      lists={"calls": calls})
+        if verb not in CONTROL:  # help, or a word the station does not know
+            return out + self._answer(sender, who, "HELP", HELP if call else VISITOR_HELP, now,
+                                      values={"bot": self.node_name, "url": self.config.live_url})
+        actions, replies, done = self._command(verb, arg, call, now)
+        if any(isinstance(a, Send) for a in actions):
+            replies = []  # the net's own opening or closing message is the answer
+        answers = self._answer(sender, who, verb, replies[0], now, limited=not done) if replies else []
+        return out + actions + answers
+
+    def _checkin_with_no_net(self, m: ChannelMessage, sender: str, now: int) -> list[Action]:
+        """``!net qni`` with no net open: say so, and when the next one is."""
+        if not self._first_time(m):
+            return []
+        return [Log("info", f"check-in from {sender!r} with no net open")] + self._answer(
+            sender, self._who(sender), "QNI", f"No net open. {self._next(now)}", now)
+
+    def _first_time(self, m: ChannelMessage) -> bool:
+        """Whether this command is new: the mesh can deliver one message twice, and a second
+        ``!net extend 15`` must not extend again. A command heard during a net is also kept
+        out of its record, copies included."""
+        mid = message_id(m.sender_ts, m.text)
+        if mid in self.s["commands"]:
+            return False
+        self.s["commands"] = (self.s["commands"] + [mid])[-COMMANDS_KEEP:]
+        if self.net:
+            self.net["unpublished"].append(mid)
+        return True
+
+    @staticmethod
+    def _who(sender: str) -> str:
+        """How an answer names the person who asked: the callsign in their node's name, else
+        the name itself."""
+        found = callsigns(sender)
+        return found[0] if found else (sender or "unknown")
+
+    def _due(self, key: str, now: int) -> bool:
+        last = self.s["answered"].get(key)
+        return last is None or now - last >= ANSWER_COOLDOWN
+
+    def _answer(self, sender: str, who: str, verb: str, template: str, now: int, *, limited: bool = True,
+                values: dict | None = None, lists: dict | None = None) -> list[Action]:
+        """Answer a command on the channel, within the airtime limits, as ``@WHO text``.
+
+        ``limited`` (questions and refusals): once per sender per command word every 10
+        minutes. Every answer counts toward at most 6 in any 10 minutes. The command itself
+        has already run; only its answer is skipped, and the log says so. An answer is not
+        part of a net's record: no ``net.message``, and its copies heard back are not
+        published either."""
+        key = f"{sender.lower()}|{verb}"
+        if limited and not self._due(key, now):
+            return [Log("info", f"not answered on the channel: {sender!r} asked {verb} again within "
+                                f"{ANSWER_COOLDOWN // MINUTE} min")]
+        recent = [t for t in self.s["answers"] if now - t < ANSWER_WINDOW]
+        self.s["answers"] = recent
+        if len(recent) >= ANSWERS_MAX:
+            return [Log("warning", f"not answered on the channel: {ANSWERS_MAX} answers in the last "
+                                   f"{ANSWER_WINDOW // MINUTE} min already ({sender!r}, {verb})")]
+        prefix = "@" + who.replace("{", "(").replace("}", ")") + " "
+        text = render(prefix + template, values or {}, sender=self.node_name, lists=lists)
+        if text is None:
+            text = render(template, values or {}, sender=self.node_name, lists=lists)
+        if text is None:
+            return [Log("error", f"an answer to {verb} would not fit in 160 bytes, so it was not sent: "
+                                 f"{template!r}")]
+        if limited:
+            self.s["answered"][key] = now
+        self.s["answers"].append(now)
+        ts = now // 1000
+        if self.net:
+            self.net["unpublished"].append(message_id(ts, f"{self.node_name}: {text}"))
+        return [Send(text, ts)]
+
+    def _next(self, now: int) -> str:
+        nxt = schedule.next_occurrence(self.config.occurrences, now)
+        return f"Next: {nxt.date} {format_until(nxt.opens_at, self.config.timezone)}." if nxt else "None scheduled."
+
+    def _status(self, now: int, *, visible: bool = False) -> str:
+        """``status``'s answer. On the channel (``visible``) the hidden stations are not counted,
+        as in the announcements."""
+        health = f"Radio {self.health.radio}, internet {self.health.internet}."
+        net = self.net
+        if not net:
+            return f"Idle. {self._next(now)} {health}"
+        left = max(0, round((net["closes_at"] - now) / MINUTE))
+        count = len(self._visible(net["checkins"]) if visible else net["checkins"])
+        return f"{net['kind'].capitalize()} net open until {net['until']}, {left} min left, {count} in. {health}"
 
     def _console(self, cmd: ConsoleCommand, now: int) -> list[Action]:
         """A command from the website console. The website hands a command out on every poll
@@ -527,10 +668,10 @@ class Engine:
         return restricted and call.upper() not in allowed
 
     def _command(self, verb: str, arg: str | None, call: str, now: int) -> tuple[list[Action], list[str], bool]:
-        """Run one command for an authorized operator: the actions it takes, its answers (a
-        direct message's replies, or the website console's result), and whether it did what
-        was asked (the console's ``accepted``): False for "Already open", "No net open." and a
-        usage answer."""
+        """Run one command for an authorized operator: the actions it takes, its answers (on
+        the channel, or in the website console's result), and whether it did what was asked
+        (the console's ``accepted``): False for "Already open", "No net open." and a usage
+        answer."""
         net = self.net
         reply = lambda text: ([], [text], False)  # noqa: E731  a refusal
         answer = lambda text: ([], [text], True)  # noqa: E731
@@ -540,7 +681,7 @@ class Engine:
                 return reply(f"Already open: {net['title']} until {net['until']}.")
             minutes = _minutes(arg, DEFAULT_MINUTES)
             if minutes is None:
-                return reply(f"Usage: NET {verb} [minutes, 1-{MAX_MINUTES}]")
+                return reply(f"Usage: !net {verb.lower()} [minutes, 1-{MAX_MINUTES}]")
             closes = now + minutes * MINUTE
             until = format_until(closes, self.config.timezone)
             kind = verb.lower()
@@ -555,21 +696,14 @@ class Engine:
             return [], chunk(f"Roll call ({len(calls)}):", calls), True
 
         if verb == "STATUS":
-            health = f"Radio {self.health.radio}, internet {self.health.internet}."
-            if net:
-                left = max(0, round((net["closes_at"] - now) / MINUTE))
-                return answer(f"{net['kind'].capitalize()} net open until {net['until']}, {left} min left, "
-                              f"{len(net['checkins'])} in. {health}")
-            nxt = schedule.next_occurrence(self.config.occurrences, now)
-            when = f"Next: {nxt.date} {format_until(nxt.opens_at, self.config.timezone)}." if nxt else "None scheduled."
-            return answer(f"Idle. {when} {health}")
+            return answer(self._status(now))
 
         if verb in ("EXTEND", "CLOSE", "STOP") and not net:
             return reply("No net open.")
         if verb == "EXTEND":
             minutes = _minutes(arg, None)
             if minutes is None:
-                return reply(f"Usage: NET EXTEND minutes (1-{MAX_MINUTES})")
+                return reply(f"Usage: !net extend minutes (1-{MAX_MINUTES})")
             net["closes_at"] += minutes * MINUTE
             net["until"] = format_until(net["closes_at"], self.config.timezone)
             return [Emit("net.changed", now, {"net": net["id"], "closes_at": net["closes_at"]})], [

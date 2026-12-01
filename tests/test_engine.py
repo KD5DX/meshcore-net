@@ -9,8 +9,9 @@ import pytest
 
 from meshcore_net.announce import channel_bytes
 from meshcore_net.contract import check_batch
-from meshcore_net.engine import (Advert, ChannelMessage, ConsoleCommand, DirectMessage, Emit, Engine, Heard, Log,
-                                 Reply, Send, Sent, Silence, Tick, ConfigUpdate, parse_command)
+from meshcore_net.engine import (ANSWERS_MAX, HELP, Advert, ChannelMessage, ConsoleCommand, DirectMessage, Emit,
+                                 Engine, Heard, Log, Reply, Send, Sent, Silence, Tick, ConfigUpdate, parse_command)
+from meshcore_net.checkin import message_id
 from meshcore_net.netconfig import NetConfig, example_json
 from meshcore_net.schedule import MINUTE
 
@@ -35,6 +36,7 @@ class Run:
         self.now = now
         self.engine = Engine(STATION, self.cfg, now=now, state=state)
         self.log: list[tuple[int, object]] = []
+        self._ts = 0
 
     def do(self, inp, at: int | None = None):
         if at is not None:
@@ -51,8 +53,20 @@ class Run:
     def say(self, text: str, at: int, ts: int | None = None, **kw):
         return self.do(ChannelMessage(text, ts if ts is not None else at // 1000, **kw), at)
 
+    def command(self, text: str, at: int | None = None, name: str = "KJ5HST Terrell"):
+        """A message on the channel from ``name``'s node. Each call is a new message, with its
+        own sender timestamp, as two sends from a phone are."""
+        at = self.now if at is None else at
+        self._ts = max(self._ts + 1, at // 1000)
+        return self.do(ChannelMessage(f"{name}: {text}", self._ts), at)
+
     def sends(self) -> list[tuple[float, str]]:
-        return [((t - T0) / MINUTE, a.text) for t, a in self.log if isinstance(a, Send)]
+        """The net's own messages on the channel: opening, announcements, closing."""
+        return [((t - T0) / MINUTE, a.text) for t, a in self.log if isinstance(a, Send) and a.record is not None]
+
+    def answers(self) -> list[tuple[float, str]]:
+        """The station's answers to commands on the channel (no ``net.message``)."""
+        return [((t - T0) / MINUTE, a.text) for t, a in self.log if isinstance(a, Send) and a.record is None]
 
     def events(self, kind: str | None = None) -> list[Emit]:
         # A Send's record counts as emitted, as if the radio took it (the runner records it then).
@@ -127,12 +141,12 @@ def test_every_mode_never_in_the_last_two_minutes():
 
 def test_count_mode_holds_its_count_when_extended():
     r = Run(config(announcements={"mode": "count", "count": 2, "every_minutes": None, "include_new": False}))
-    operator(r)
     r.until(T0 + 25 * MINUTE)                      # one announcement, at 20
-    r.do(DirectMessage(OP_PREFIX, "NET EXTEND 60"), T0 + 25 * MINUTE)
+    r.command("!net extend 60", T0 + 25 * MINUTE)
     r.until(T0 + 121 * MINUTE)
     # Extended to 120 minutes the slots become 40 and 80; the next after 20 is the second and last.
     assert [t for t, _ in r.sends()] == [0, 20, 40, 120]
+    assert r.answers() == [(25, "@KJ5HST Extended: open until 9:30 PM.")]   # answers cost no announcement
     assert r.events("net.changed")[0].data == {"net": f"{STATION}:{T0}", "closes_at": T0 + 120 * MINUTE}
     r.assert_valid()
 
@@ -308,9 +322,8 @@ def test_an_advert_clock_in_1970_or_seconds_is_dropped_not_sent():
 
 def test_drill_by_command_says_drill_every_time():
     r = Run(config(occurrences=[]), now=T0)
-    operator(r)
-    r.do(DirectMessage(OP_PREFIX, "net drill 10"), T0)
-    r.say("AI5KC: QNI AI5KC", T0 + 2 * MINUTE)
+    r.command("!net drill 10", T0)
+    r.say("AI5KC: !net qni AI5KC", T0 + 2 * MINUTE)
     r.until(T0 + 11 * MINUTE)
     texts = [t for _, t in r.sends()]
     assert len(texts) == 3 and all("DRILL" in t for t in texts)
@@ -319,7 +332,7 @@ def test_drill_by_command_says_drill_every_time():
     opened = r.events("net.opened")[0].data
     assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
     assert "net_slug" not in opened
-    assert r.replies() == ["Drill net open until 7:40 PM."]
+    assert r.answers() == []          # the drill's own opening message is the answer
     r.assert_valid()
 
 
@@ -340,20 +353,39 @@ def test_parse_command_drops_quote_marks_around_the_message(text, expected):
     assert parse_command(text) == expected
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("!net drill 10", ("DRILL", "10")),
+    ("!NET STATUS", ("STATUS", None)),
+    ("!Net Extend 15", ("EXTEND", "15")),
+    ("!net", ("HELP", None)),
+    ("“!net drill 10”", ("DRILL", "10")),
+    ("!net qni KJ5HST Terrell Mico", ("QNI", "KJ5HST")),
+    ("net drill 10", (None, None)),             # on the channel, "net" is a word people say
+    ("NET STATUS", (None, None)),
+    ("net starts at 7:30", (None, None)),
+    ("!network is down", (None, None)),
+    ("say !net open", (None, None)),
+    ("!", (None, None)),
+])
+def test_on_the_channel_only_bang_net_starts_a_command(text, expected):
+    assert parse_command(text, bang=True) == expected
+
+
+def test_the_console_may_send_the_bang_too():
+    assert parse_command("!net open 30") == ("OPEN", "30")
+
+
 def test_a_quoted_command_opens_the_net():
     r = Run(config(occurrences=[]), now=T0)
-    operator(r)
-    r.do(DirectMessage(OP_PREFIX, "“NET DRILL 10”"), T0)
-    assert [e.data["text"] for e in r.events("command")] == ["“NET DRILL 10”"]
+    r.command("“!net drill 10”", T0)
+    assert [e.data["text"] for e in r.events("command")] == ["“!net drill 10”"]
     assert r.events("net.opened")[0].data["kind"] == "drill"
-    assert r.replies() == ["Drill net open until 7:40 PM."]
     r.assert_valid()
 
 
 def test_the_stations_message_is_recorded_only_when_the_radio_reports_it_sent():
     r = Run(config(occurrences=[]), now=T0)
-    operator(r)
-    out = r.do(DirectMessage(OP_PREFIX, "NET DRILL 10"))
+    out = r.command("!net drill 10")
     (send,) = [a for a in out if isinstance(a, Send)]
     assert not any(isinstance(a, Emit) and a.type == "net.message" for a in out)
     assert send.record.type == "net.message" and send.record.data["kind"] == "bot"
@@ -364,8 +396,7 @@ def test_the_stations_message_is_recorded_only_when_the_radio_reports_it_sent():
 def test_emergency_net_makes_no_announcements():
     r = Run(config(announcements={"mode": "every", "count": None, "every_minutes": 3, "include_new": True}),
             now=T0 - 2 * 60 * MINUTE)
-    operator(r)
-    r.do(DirectMessage(OP_PREFIX, "NET EMERGENCY 30"))
+    r.command("!net emergency 30")
     r.say("AI5KC: QNI AI5KC safe at home", r.now + MINUTE)
     r.until(T0 - 89 * MINUTE)
     assert [t for t, _ in r.sends()] == [-120, -90]
@@ -375,67 +406,63 @@ def test_emergency_net_makes_no_announcements():
 
 def test_open_net_runs_sixty_minutes_by_default_and_takes_the_scheduled_title():
     r = Run(now=T0 - 3 * 60 * MINUTE)
-    operator(r)
-    r.do(DirectMessage(OP_PREFIX, "NET OPEN"))
+    r.command("!net open")
     assert r.events("net.opened")[0].data["closes_at"] == r.now + 60 * MINUTE
     assert r.sends()[0][1].startswith("MCARC Mesh Net roll call is OPEN until 5:30 PM.")
 
 
-def test_command_authorization_matrix():
+def test_who_may_do_what_on_the_channel():
     r = Run()
-    operator(r)
-    r.do(Advert("0f" * 32, "KJ5HST spare", "companion"))
-    r.do(Advert("5a" * 32, "W5XYZ Sam", "companion"))
-    r.do(DirectMessage(OP_PREFIX, "NET STATUS"))                 # allowed: accepted and pinned
-    r.do(DirectMessage(OP_PREFIX, "NET STATUS"))                 # allowed again: no second pin
-    r.do(DirectMessage("0f" * 6, "NET OPEN"))                    # same callsign, another key
-    r.do(DirectMessage("5a" * 6, "NET OPEN"))                    # not an operator
-    r.do(DirectMessage("99" * 6, "NET OPEN"))                    # never advertised
-    r.do(DirectMessage(OP_PREFIX, "hello there"))                # not a command: no reply, no event
-    commands = [(e.data["from_call"], e.data["accepted"], e.data["reason"]) for e in r.events("command")]
-    assert commands == [("KJ5HST", True, None), ("KJ5HST", True, None), ("KJ5HST", False, "key-mismatch"),
-                        ("W5XYZ", False, "not-an-operator"), ("unknown", False, "unknown-node")]
-    assert [e.data for e in r.events("operator.pinned")] == [{"call": "KJ5HST", "key_fp": OP_PREFIX}]
-    assert r.replies()[0] == "Idle. Next: 2026-12-07 7:30 PM. Radio ok, internet ok."
-    assert r.replies()[2:] == ["Refused: that callsign is pinned to another node's key.",
-                               "Not authorized: your node name must include an operator's callsign.",
-                               "Refused: this station has no advert from your node yet. Send a flood advert."]
-    assert r.sends() == [] and r.events("net.opened") == []
+    r.command("!net status", name="W5XYZ Sam")       # anyone may ask
+    r.command("!net open", name="W5XYZ Sam")         # a callsign, but not a member's
+    r.command("!net open", name="GED-1")             # no callsign at all
+    r.command("net open")                            # no "!": chat, so nothing at all
+    r.command("!net open 20")                        # a member
+    commands = [(e.data["from_call"], e.data["text"], e.data["accepted"], e.data["reason"])
+                for e in r.events("command")]
+    assert commands == [("W5XYZ", "!net status", True, None), ("W5XYZ", "!net open", False, "not-an-operator"),
+                        ("GED-1", "!net open", False, "not-an-operator"), ("KJ5HST", "!net open 20", True, None)]
+    assert all("key_fp" not in e.data for e in r.events("command"))
+    assert r.events("operator.pinned") == []
+    assert r.answers() == [
+        (-5, "@W5XYZ Idle. Next: 2026-12-07 7:30 PM. Radio ok, internet ok."),
+        (-5, "@W5XYZ Not authorized: your node name must include a member's callsign."),
+        (-5, "@GED-1 Not authorized: your node name must include a member's callsign."),
+    ]
+    assert r.events("net.opened")[0].data["opened_by"] == "KJ5HST"
     r.assert_valid()
 
 
-def test_close_stop_extend_rollcall_and_bad_commands():
+def test_close_stop_extend_rollcall_and_bad_commands_are_answered_on_the_channel():
     r = Run(config(occurrences=[]), now=T0)
-    operator(r)
-    send = lambda text: r.do(DirectMessage(OP_PREFIX, text))  # noqa: E731
-    send("NET CLOSE")
-    send("NET OPEN 30")
-    send("NET OPEN")                    # already open
-    send("NET EXTEND")                  # needs minutes
-    send("NET OPEN abc")                # still open: answered first
-    send("NET DANCE")
-    r.say("AI5KC: QNI AI5KC", T0 + MINUTE)
-    send("NET ROLLCALL")
-    send("NET CLOSE")
-    send("NET DRILL 99999")
-    send("NET DRILL 5")
-    send("NET STOP")
-    assert r.replies() == [
-        "No net open.",
-        "Open net open until 8:00 PM.",
-        "Already open: KD5DX Mesh Net until 8:00 PM.",
-        "Usage: NET EXTEND minutes (1-720)",
-        "Already open: KD5DX Mesh Net until 8:00 PM.",
-        "Cmds: NET OPEN|DRILL|EMERGENCY [min], NET EXTEND min, NET CLOSE, NET STOP, NET ROLLCALL, NET STATUS",
-        "Roll call (1): AI5KC",
-        "Closed.",
-        "Usage: NET DRILL [minutes, 1-720]",
-        "Drill net open until 7:36 PM.",
-        "Stopped. Nothing more will be sent.",
+    minute = iter(range(0, 60, 2))
+    send = lambda text: r.command(text, T0 + next(minute) * MINUTE)  # noqa: E731
+    send("!net close")         # 0: no net
+    send("!net open 30")       # 2: opens until 8:02; its opening message is the answer
+    send("!net open")          # 4: already open
+    send("!net extend")        # 6: needs minutes
+    send("!net dance")         # 8: not a command word: the help
+    r.say("AI5KC: !net qni AI5KC", T0 + 9 * MINUTE)
+    send("!net rollcall")      # 10
+    send("!net extend 15")     # 12
+    send("!net close")         # 14: closes; its closing message is the answer
+    send("!net drill 99999")   # 16
+    send("!net drill 5")       # 18
+    send("!net stop")          # 20
+    assert [text for _, text in r.answers()] == [
+        "@KJ5HST No net open.",
+        "@KJ5HST Already open: KD5DX Mesh Net until 8:02 PM.",
+        "@KJ5HST Usage: !net extend minutes (1-720)",
+        "@KJ5HST " + HELP,
+        "@KJ5HST Roll call (1): AI5KC",
+        "@KJ5HST Extended: open until 8:17 PM.",
+        "@KJ5HST Usage: !net drill [minutes, 1-720]",
+        "@KJ5HST Stopped. Nothing more will be sent.",
     ]
     assert [e.data["status"] for e in r.events("net.closed")] == ["closed_early", "stopped"]
     assert any(isinstance(a, Silence) for _, a in r.log)
     assert [t for _, t in r.sends()][-1].startswith("DRILL: ")      # the drill's opening; STOP sent no closing
+    assert all(len((BOT + ": " + t).encode()) <= 160 for _, t in r.answers())
     r.assert_valid()
 
 
@@ -445,36 +472,37 @@ EMERGENCY_ONLY = "Emergency nets are limited to the club's emergency net control
 CLUB_KEY = "cc" * 32
 
 
-def test_emergency_nets_take_the_emergency_list_by_direct_message():
-    # Both are operators; only KJ5HST is on the emergency list (example_json's default).
+def test_emergency_nets_take_the_emergency_list_on_the_channel():
+    # Both are members; only KJ5HST is on the emergency list (example_json's default). On the
+    # channel the list is checked against the callsign in the node's name.
     r = Run(config(occurrences=[]), now=T0)
-    operator(r)
-    operator(r, "KD5DX Club", CLUB_KEY)
-    club = lambda text: r.do(DirectMessage(CLUB_KEY[:12], text))  # noqa: E731
-    me = lambda text: r.do(DirectMessage(OP_PREFIX, text))  # noqa: E731
-    club("NET EMERGENCY 30")    # refused: not on the list
-    me("NET EMERGENCY 30")      # opens
-    club("NET STATUS")          # anyone may ask
-    club("NET EXTEND 15")       # refused, and so are CLOSE and STOP
-    club("NET CLOSE")
-    club("NET STOP")
-    me("NET CLOSE")             # closes
-    club("NET OPEN 30")         # every other net stays open to every operator
-    club("NET CLOSE")
+    minute = iter(range(0, 60, 2))
+    club = lambda text: r.command(text, T0 + next(minute) * MINUTE, name="KD5DX Club")  # noqa: E731
+    me = lambda text: r.command(text, T0 + next(minute) * MINUTE)  # noqa: E731
+    club("!net emergency 30")    # refused: not on the list
+    me("!net emergency 30")      # opens
+    club("!net status")          # anyone may ask
+    club("!net extend 15")       # refused, and so are close and stop
+    club("!net close")
+    club("!net stop")
+    me("!net close")             # closes
+    club("!net open 30")         # every other net stays open to every member
+    club("!net close")
     commands = [(e.data["from_call"], e.data["text"], e.data["accepted"], e.data["reason"]) for e in r.events("command")]
     assert [c for c in commands if not c[2]] == [
-        ("KD5DX", "NET EMERGENCY 30", False, "not-emergency-control"),
-        ("KD5DX", "NET EXTEND 15", False, "not-emergency-control"),
-        ("KD5DX", "NET CLOSE", False, "not-emergency-control"),
-        ("KD5DX", "NET STOP", False, "not-emergency-control"),
+        ("KD5DX", "!net emergency 30", False, "not-emergency-control"),
+        ("KD5DX", "!net extend 15", False, "not-emergency-control"),
+        ("KD5DX", "!net close", False, "not-emergency-control"),
+        ("KD5DX", "!net stop", False, "not-emergency-control"),
     ]
     assert len(commands) == 9
     assert [(e.data["kind"], e.data["opened_by"]) for e in r.events("net.opened")] == [
         ("emergency", "KJ5HST"), ("open", "KD5DX")]
     assert [e.data["status"] for e in r.events("net.closed")] == ["closed_early", "closed_early"]
-    assert r.replies()[0] == EMERGENCY_ONLY
-    assert r.replies()[2].startswith("Emergency net open until")      # STATUS, from the refused callsign
-    assert r.replies()[3:6] == [EMERGENCY_ONLY] * 3
+    answers = [text for _, text in r.answers()]
+    assert answers[0] == "@KD5DX " + EMERGENCY_ONLY
+    assert answers[1].startswith("@KD5DX Emergency net open until 8:02 PM")     # status, from the refused callsign
+    assert answers[2:] == ["@KD5DX " + EMERGENCY_ONLY] * 3
     r.assert_valid()
 
 
@@ -502,12 +530,166 @@ def test_a_website_older_than_contract_1_1_leaves_emergency_nets_to_every_operat
     older = example_json([])
     del older["emergency_operators"]
     r = Run(NetConfig.parse(older), now=T0)
-    operator(r, "KD5DX Club", CLUB_KEY)
-    r.do(DirectMessage(CLUB_KEY[:12], "NET EMERGENCY 30"))
+    r.command("!net emergency 30", name="KD5DX Club")
     r.do(ConsoleCommand(1, "NET CLOSE", "KD5DX"))
     assert [e.data["kind"] for e in r.events("net.opened")] == ["emergency"]
     assert [e.data["accepted"] for e in r.events("console.command")] == [True]
     r.assert_valid()
+
+
+# ---- commands on the channel: once, rationed, and out of the net's record ---------------------
+
+def test_a_command_the_mesh_delivers_twice_runs_once():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net open 30")
+    twice = ChannelMessage("KJ5HST Terrell: !net extend 15", T0 // 1000 + 60)
+    r.do(twice, T0 + MINUTE)
+    r.do(twice, T0 + MINUTE + 3000)                 # the same message by another path
+    assert [e.data["closes_at"] for e in r.events("net.changed")] == [T0 + 45 * MINUTE]
+    assert len(r.events("command")) == 2 and len(r.answers()) == 1
+    r.command("!net extend 15", T0 + 2 * MINUTE)    # sent again on purpose: a new message
+    assert [e.data["closes_at"] for e in r.events("net.changed")] == [T0 + 45 * MINUTE, T0 + 60 * MINUTE]
+
+
+def test_a_question_is_answered_once_per_sender_per_ten_minutes():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net status", T0)
+    r.command("!net status", T0 + 5 * MINUTE)       # asked again: not answered
+    r.command("!net help", T0 + 6 * MINUTE)         # another question: answered
+    r.command("!net status", T0 + 6 * MINUTE, name="W5XYZ Sam")   # someone else: answered
+    r.command("!net status", T0 + 10 * MINUTE)      # ten minutes on: answered again
+    assert [(t, text.split(" ")[0]) for t, text in r.answers()] == [
+        (0, "@KJ5HST"), (6, "@KJ5HST"), (6, "@W5XYZ"), (10, "@KJ5HST")]
+    assert len(r.events("command")) == 5             # every command still reaches the website
+    assert any("asked STATUS again within 10 min" in m for m in r.logs())
+    r.assert_valid()
+
+
+def test_at_most_six_answers_go_out_in_any_ten_minutes():
+    r = Run(config(occurrences=[]), now=T0)
+    for i in range(ANSWERS_MAX + 2):
+        r.command("!net status", T0 + i * 1000, name=f"W{i}XYZ")
+    assert len(r.answers()) == ANSWERS_MAX
+    assert len(r.events("command")) == ANSWERS_MAX + 2
+    assert sum(f"{ANSWERS_MAX} answers in the last 10 min already" in m for m in r.logs()) == 2
+    r.command("!net status", T0 + 10 * MINUTE, name="W7XYZ")   # the window has moved on
+    assert len(r.answers()) == ANSWERS_MAX + 1
+
+
+def test_a_command_over_the_limits_still_runs():
+    r = Run(config(occurrences=[]), now=T0)
+    for i in range(ANSWERS_MAX):
+        r.command("!net status", T0, name=f"W{i}XYZ")
+    r.command("!net open 30", T0 + 1000)
+    r.command("!net extend 15", T0 + 2000)
+    assert [e.data["closes_at"] for e in r.events("net.changed")] == [T0 + 1000 + 45 * MINUTE]
+    assert len(r.answers()) == ANSWERS_MAX                   # the extend's answer was the one skipped
+    assert r.sends()[0][1].startswith("KD5DX Mesh Net roll call is OPEN")   # the net's own messages are not rationed
+
+
+def test_commands_and_answers_are_not_part_of_the_nets_record():
+    r = Run()                                        # publish_messages is on: a comment would be published
+    r.until(T0)
+    r.say("AI5KC: !net qni AI5KC James", T0 + MINUTE)
+    status = r.command("!net status", T0 + 2 * MINUTE)
+    r.say("W5XYZ: good evening all", T0 + 3 * MINUTE)
+    (answer,) = [a for a in status if isinstance(a, Send)]
+    assert answer.record is None
+    assert [(e.data["kind"], e.data["text"]) for e in r.events("net.message") if e.data["kind"] != "bot"] == [
+        ("checkin", "!net qni AI5KC James"), ("comment", "good evening all")]
+    command_id = message_id(r._ts, "KJ5HST Terrell: !net status")
+    answer_id = message_id(answer.sender_ts, f"{BOT}: {answer.text}")
+    checkin_id = r.events("net.message")[1].data["msg"]
+    for msg in (command_id, answer_id, checkin_id):
+        r.do(Heard(msg, 1, ("a1",)), T0 + 4 * MINUTE)
+    assert [e.data["msg"] for e in r.events("net.reception")] == [checkin_id]
+    r.assert_valid()
+
+
+def test_a_command_is_heard_when_no_net_is_open():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net status")
+    assert r.answers() == [(0, "@KJ5HST Idle. None scheduled. Radio ok, internet ok.")]
+    assert r.events("net.message") == []
+
+
+def test_checking_in_with_no_net_open_says_when_the_next_one_is():
+    r = Run(now=T0 - 30 * MINUTE)
+    r.say("AI5KC Jim: !net qni AI5KC Jim Hondo", T0 - 30 * MINUTE)
+    r.say("AI5KC Jim: QNI AI5KC", T0 - 29 * MINUTE)        # the older form, with no net: chatter, as always
+    assert r.answers() == [(-30, "@AI5KC No net open. Next: 2026-12-07 7:30 PM.")]
+    assert r.events() == []
+    r.until(T0 + MINUTE)
+    r.say("AI5KC Jim: !net qni AI5KC Jim Hondo", T0 + MINUTE)
+    assert len(r.answers()) == 1                     # during the net a check-in is never answered
+    assert [(c["station"]) for c in r.engine.net["checkins"]] == ["AI5KC"]
+
+
+@pytest.mark.parametrize("text, station", [
+    ("KJ5HST (Terrell): !net qni KJ5HST Terrell Mico", "KJ5HST"),
+    ("KJ5HST (Terrell): !NET QNI", "KJ5HST"),              # nothing after it: the node name's callsign
+    ("KJ5HST (Terrell): “!net qni W5XYZ for Sam”", "W5XYZ"),
+    ("GED-1: !net qni Alex Castroville", "GED-1"),       # no licence needed
+    ("KJ5HST (Terrell): QNI KJ5HST Terrell Mico", "KJ5HST"),           # the older forms still count
+    ("KJ5HST (Terrell): KJ5HST Terrell Mico #MCARCNET", "KJ5HST"),
+])
+def test_checking_in(text, station):
+    r = Run()
+    r.until(T0)
+    r.do(ChannelMessage(text, T0 // 1000 + 60), T0 + MINUTE)
+    assert [(e.data["kind"], e.data["station"]) for e in r.events("net.message") if e.data["kind"] != "bot"] == [
+        ("checkin", station)]
+    assert r.answers() == [] and r.events("command") == []
+    r.assert_valid()
+
+
+def test_a_direct_message_gets_a_pointer_to_the_channel_and_runs_nothing():
+    r = Run(config(occurrences=[]), now=T0)
+    operator(r)
+    r.do(DirectMessage(OP_PREFIX, "NET OPEN 30"), T0)
+    r.do(DirectMessage(OP_PREFIX, "help"), T0 + 5 * MINUTE)       # within 10 minutes: nothing
+    r.do(DirectMessage("5a" * 6, "hello"), T0 + 5 * MINUTE)        # someone else: pointed too
+    r.do(DirectMessage(OP_PREFIX, "?"), T0 + 10 * MINUTE)
+    pointer = "Commands go on the #mcarc channel now: send !net help there."
+    assert [(a.key, a.text) for _, a in r.log if isinstance(a, Reply)] == [
+        (OP_PREFIX, pointer), ("5a" * 6, pointer), (OP_PREFIX, pointer)]
+    assert r.events() == [] and r.sends() == [] and r.answers() == []
+
+
+def test_an_answer_drops_the_name_before_it_would_not_fit():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net status", name="Sam " + "x" * 110)      # no callsign: the answer would name the node
+    (text,) = [t for _, t in r.answers()]
+    assert text == "Idle. None scheduled. Radio ok, internet ok."
+    r.command("!net status", T0 + MINUTE, name="KJ5HST " + "x" * 110)   # a callsign keeps it short
+    assert r.answers()[-1][1].startswith("@KJ5HST Idle.")
+
+
+def test_the_roll_call_on_the_channel_is_one_message_without_hidden_stations():
+    r = Run(config(hidden_stations=["W9HID"]))
+    r.until(T0)
+    calls = [f"W{i}AB" for i in range(40)] + ["W9HID"]
+    for i, call in enumerate(calls):
+        r.say(f"{call}: !net qni {call}", T0 + i * 1000)
+    r.command("!net rollcall", T0 + MINUTE)
+    r.command("!net status", T0 + MINUTE, name="W5XYZ Sam")
+    (roll, status) = [t for _, t in r.answers()]
+    assert roll.startswith("@KJ5HST Roll call (40): W0AB W1AB") and roll.endswith(" more")
+    assert "W9HID" not in roll and len(f"{BOT}: {roll}".encode()) <= 160
+    assert ", 40 in." in status
+    console = r.do(ConsoleCommand(1, "NET ROLLCALL", "KJ5HST"), T0 + 2 * MINUTE)
+    assert "W9HID" in [e for e in console if isinstance(e, Emit)][0].data["reply"]   # officers see everyone
+
+
+def test_state_saved_before_channel_commands_still_loads_and_keeps_the_pins_key():
+    r = Run(config(occurrences=[]), now=T0)
+    older = r.engine.state
+    for key in ("commands", "answered", "answers"):
+        del older[key]
+    again = Run(config(occurrences=[]), now=T0, state=older)
+    again.command("!net status")
+    assert len(again.answers()) == 1
+    assert "pins" in again.engine.state              # older code reads it: a rollback still loads
 
 
 # ---- restarts, late openings, missed and skipped nets ------------------------------------------
@@ -567,8 +749,7 @@ def test_a_net_that_ended_before_the_station_ever_started_is_not_its_business():
 
 def test_a_scheduled_net_due_during_another_net_is_skipped():
     r = Run(now=T0 - 5 * MINUTE)
-    operator(r)
-    r.do(DirectMessage(OP_PREFIX, "NET DRILL 30"))
+    r.command("!net drill 30")
     r.until(T0 + 61 * MINUTE)
     statuses = [(e.data["net"], e.data["status"]) for e in r.events("net.closed")]
     assert statuses == [(f"{STATION}:{T0}", "skipped"), (f"{STATION}:{T0 - 5 * MINUTE}", "closed")]
@@ -636,13 +817,13 @@ def test_state_is_plain_json_and_version_checked():
 
 # ---- commands from the website console ------------------------------------------------------
 
-def test_a_console_command_runs_like_a_direct_message_but_answers_the_website():
+def test_a_console_command_runs_like_a_channel_command_but_answers_the_website():
     r = Run(config(occurrences=[]), now=T0)
     r.do(ConsoleCommand(7, "NET DRILL 10", "kj5hst"), T0)
     opened = r.events("net.opened")[0].data
     assert (opened["kind"], opened["opened_by"], opened["closes_at"]) == ("drill", "KJ5HST", T0 + 10 * MINUTE)
     assert r.sends()[0][1].startswith("DRILL: ")
-    assert r.replies() == []  # nothing goes back over the radio
+    assert r.replies() == [] and r.answers() == []  # nothing goes back over the radio
     assert [e.data for e in r.events("console.command")] == [
         {"id": 7, "by": "KJ5HST", "text": "NET DRILL 10", "reply": "Drill net open until 7:40 PM.", "accepted": True}]
     assert r.events("command") == [] and r.events("operator.pinned") == []

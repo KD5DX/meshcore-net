@@ -175,12 +175,17 @@ def quick_backoff(monkeypatch):
     monkeypatch.setattr(runner_mod, "RESTART_MAX_S", 0.02)
 
 
+def command(station: Station, text: str, ts: int) -> None:
+    """A member's command on the net channel."""
+    station.put(ChannelMessage(f"KJ5HST Terrell: {text}", ts))
+
+
 def drill(station: Station, minutes: int = 10) -> None:
     station.put(Advert(OP_KEY, "KJ5HST Terrell", "companion"))
-    station.put(DirectMessage(OP_KEY[:12], f"NET DRILL {minutes}"))
+    command(station, f"!net drill {minutes}", int(T0) + 1)
 
 
-def test_a_drill_by_direct_message_runs_from_open_to_close_and_reaches_the_website(tmp_path):
+def test_a_drill_commanded_on_the_channel_runs_from_open_to_close_and_reaches_the_website(tmp_path):
     async def t():
         clock, site, radio = Clock(), FakeSite(), FakeRadio()
         st = make(tmp_path, clock, site, radio)
@@ -188,9 +193,11 @@ def test_a_drill_by_direct_message_runs_from_open_to_close_and_reaches_the_websi
         assert radio.channel == "#mcarc-test"
         await until(lambda: radio.status.connected)
         drill(st)
-        await until(lambda: radio.channel_sends and radio.replies)
-        assert radio.channel_sends[0][0].startswith("DRILL: ")
-        assert radio.replies[0][1].startswith("Drill net open until")
+        await until(lambda: radio.channel_sends)
+        assert radio.channel_sends[0][0].startswith("DRILL: ")      # the opening is the answer
+        st.put(DirectMessage(OP_KEY[:12], "NET CLOSE"))             # a direct message runs nothing
+        await until(lambda: radio.replies)
+        assert radio.replies[0][1] == "Commands go on the #mcarc-test channel now: send !net help there."
         st.put(ChannelMessage("AI5KC James: AI5KC James EL09oj #MCARCNET", int(T0) + 30, hops=3))
         for _ in range(22):  # 11 minutes in 30-second steps, so the announcement falls due on time
             clock.t += 30
@@ -198,7 +205,8 @@ def test_a_drill_by_direct_message_runs_from_open_to_close_and_reaches_the_websi
         await until(lambda: any("CLOSED" in s for s, _ in radio.channel_sends))
         await until(lambda: "net.closed" in site.types() and st.store.pending_count() == 0)
         assert sorted(site.stored) == list(range(1, len(site.stored) + 1))
-        assert site.types()[:3] == ["command", "operator.pinned", "net.opened"]
+        assert site.types()[:2] == ["command", "net.opened"]          # no pin since contract 1.3
+        assert "key_fp" not in site.stored[1]["data"]
         assert [e["data"]["kind"] for e in site.stored.values() if e["type"] == "net.message"] == [
             "bot", "checkin", "bot", "bot"]
         await until(lambda: site.heartbeats)
@@ -249,8 +257,8 @@ def test_the_outbox_survives_the_website_going_away_and_drains_in_order_without_
         await until(lambda: st.store.pending_count() == 3)
         await until(lambda: st._health.internet == "down")
         assert radio.channel_sends  # the net goes on, on the air
-        st.put(DirectMessage(OP_KEY[:12], "NET STATUS"))
-        await until(lambda: any("internet down" in text for _, text in radio.replies))
+        command(st, "!net status", int(T0) + 90)
+        await until(lambda: any("internet down" in text for text, _ in radio.channel_sends))
         site.down = False
         await until(lambda: st.store.pending_count() == 0)
         assert sorted(site.stored) == list(range(1, len(site.stored) + 1))
@@ -363,7 +371,7 @@ def test_an_error_in_the_transmitter_or_a_loop_does_not_end_the_station(tmp_path
         tasks = await station.start()
         drill(station)
         await until(lambda: len(site.heartbeats) >= 2)
-        station.put(DirectMessage(OP_KEY[:12], "NET CLOSE"))
+        command(station, "!net close", int(T0) + 2)
         await until(lambda: radio.channel_sends)
         first = radio.channel_sends[0][0]
         assert first.startswith("DRILL: ") and "CLOSED" in first  # the opening raised; the closing went out
@@ -381,7 +389,7 @@ def test_a_message_the_node_refused_is_never_recorded_as_said(tmp_path, caplog):
         tasks = await station.start()
         drill(station)
         await until(lambda: "net.opened" in site.types())
-        station.put(DirectMessage(OP_KEY[:12], "NET CLOSE"))
+        command(station, "!net close", int(T0) + 2)
         await until(lambda: "net.closed" in site.types() and station.store.pending_count() == 0
                     and any(e["type"] == "net.message" for e in site.stored.values()))
         said = [e["data"]["text"] for e in site.stored.values() if e["type"] == "net.message"]
