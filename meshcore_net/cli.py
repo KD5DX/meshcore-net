@@ -9,6 +9,7 @@
     meshcorenet install-service  run the station at boot (Linux, systemd)
     meshcorenet update           upgrade MeshCoreNet from its git checkout or GitHub; restart the service
     meshcorenet simulate         run a net with no radio and no website
+    meshcorenet panel-demo       the station's panel, showing a pretend net
 
 Everything lives in one folder: ``~/.config/meshcorenet`` unless ``--home`` or
 ``MESHCORENET_HOME`` says otherwise.
@@ -34,7 +35,7 @@ from pathlib import Path
 from . import __version__
 from .contract import STATION_ID, check_batch
 from .hostsleep import span
-from .localconfig import CONFIG_FILE, LocalConfig, LocalConfigError, PanelSettings, default_home, render
+from .localconfig import CONFIG_FILE, PANEL_PORT, LocalConfig, LocalConfigError, PanelSettings, default_home, render
 from .netconfig import ConfigError, NetConfig
 from .radio import TRANSPORTS, Radio, RadioSettings, find_serial_ports, scope_problem
 from .schedule import next_occurrence
@@ -703,6 +704,23 @@ def simulate(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def panel_demo(args: argparse.Namespace) -> int:
+    from .demo import run_demo
+
+    if args.port == PANEL_PORT:
+        print(f"meshcorenet: port {PANEL_PORT} is the station's own panel; the demo uses another (default 8766)",
+              file=sys.stderr)
+        return 2
+    if not args.speed > 0:
+        print("meshcorenet: --speed must be more than 0", file=sys.stderr)
+        return 2
+    setup_logging(args.verbose)
+    try:
+        return asyncio.run(run_demo(args.scenario, port=args.port, speed=args.speed))
+    except KeyboardInterrupt:
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="meshcorenet", description="MeshCoreNet: a MeshCore roll-call net station")
     parser.add_argument("--version", action="version", version=f"meshcorenet {__version__}")
@@ -752,6 +770,15 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--out", metavar="FILE", help="write the events as contract v1 POST /events batches (JSON)")
     sim.add_argument("--quiet", action="store_true", help="no transcript")
     sim.set_defaults(func=simulate)
+
+    demo = command("panel-demo", help="the station's panel on this computer, showing a pretend net: no radio, "
+                                      "no website, nothing kept")
+    demo.add_argument("--scenario", default="net1", choices=sorted(SCENARIOS),
+                      help="net1: net #1 as v0.2 would run it (default); drill: an EmCom exercise")
+    demo.add_argument("--port", type=int, default=8766, help="the panel's port (default 8766)")
+    demo.add_argument("--speed", type=float, default=30.0,
+                      help="how many times faster than real time the net runs (default 30)")
+    demo.set_defaults(func=panel_demo)
 
     args = parser.parse_args(argv)
     return args.func(args)
