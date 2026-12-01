@@ -656,6 +656,21 @@ def test_a_direct_message_gets_a_pointer_to_the_channel_and_runs_nothing():
     assert r.events() == [] and r.sends() == [] and r.answers() == []
 
 
+def test_help_lists_the_commands_for_a_member_and_says_how_to_check_in_for_anyone_else():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net help")
+    r.command("!net", name="GED-1")                # "!net" alone is help
+    r.command("!net help", name="W5XYZ Sam")
+    assert [t for _, t in r.answers()] == [
+        "@KJ5HST " + HELP,
+        "@GED-1 This is KD5DX NetBot, the club's net station. During a net, check in with: !net qni CALL NAME CITY. "
+        "mcarc.org/nets/mesh",
+        "@W5XYZ This is KD5DX NetBot, the club's net station. During a net, check in with: !net qni CALL NAME CITY. "
+        "mcarc.org/nets/mesh",
+    ]
+    assert all(len(f"{BOT}: {t}".encode()) <= 160 for _, t in r.answers())
+
+
 def test_an_answer_drops_the_name_before_it_would_not_fit():
     r = Run(config(occurrences=[]), now=T0)
     r.command("!net status", name="Sam " + "x" * 110)      # no callsign: the answer would name the node
