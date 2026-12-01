@@ -199,9 +199,10 @@ class Radio:
     async def send_channel(self, text: str, sender_ts: int) -> bool:
         from meshcore import EventType
 
-        if not self.status.connected or self.status.channel_slot is None:
+        mc = self.mc  # once: the link can drop, and the handle go, while this waits
+        if mc is None or not self.status.connected or self.status.channel_slot is None:
             return False
-        ev = await self.mc.commands.send_chan_msg(self.status.channel_slot, text, timestamp=sender_ts)
+        ev = await mc.commands.send_chan_msg(self.status.channel_slot, text, timestamp=sender_ts)
         if ev.type == EventType.ERROR:
             log.error("channel send failed: %s", ev.payload)
             return False
@@ -210,16 +211,17 @@ class Radio:
     async def send_dm(self, key: str, text: str) -> bool:
         from meshcore import EventType
 
-        if not self.status.connected:
+        mc = self.mc  # once: ensure_contacts waits, and the link can drop meanwhile
+        if mc is None or not self.status.connected:
             return False
-        contact = self.mc.get_contact_by_key_prefix(key)
+        contact = mc.get_contact_by_key_prefix(key)
         if contact is None:
-            await self.mc.ensure_contacts(follow=True)
-            contact = self.mc.get_contact_by_key_prefix(key)
+            await mc.ensure_contacts(follow=True)
+            contact = mc.get_contact_by_key_prefix(key)
         if contact is None:
             log.warning("cannot reply to %s: it is not in the node's contacts (has it sent an advert?)", key)
             return False
-        ev = await self.mc.commands.send_msg(contact, text)
+        ev = await mc.commands.send_msg(contact, text)
         if ev.type == EventType.ERROR:
             log.error("direct message to %s failed: %s", key, ev.payload)
             return False
@@ -234,15 +236,19 @@ class Radio:
                 wait = RECONNECT_MIN_S
                 await self._serve()
             except asyncio.CancelledError:
+                if self.status.connected:
+                    self._set(connected=False, problem="stopped")
                 await self._close()
                 raise
             except Exception as e:  # noqa: BLE001  (the library raises ConnectionError, OSError, bleak errors...)
                 self._set(connected=False, problem=f"{e}. {self.settings.hint()}")
                 log.warning("radio: %s", self.status.problem)
-            await self._close()
+            # Disconnected first, then the handle: closing can take seconds, and a send that
+            # still saw "connected" would use a handle that is gone.
             if self.status.connected:
                 self._set(connected=False, problem="lost the node")
                 log.warning("radio: lost the node; reconnecting")
+            await self._close()
             await asyncio.sleep(wait)
             wait = min(RECONNECT_MAX_S, wait * 2)
 
