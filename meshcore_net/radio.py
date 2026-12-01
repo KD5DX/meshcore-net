@@ -95,7 +95,8 @@ def heard(p: dict, channel_name: str) -> Heard | None:
 
 
 def direct_message(p: dict) -> DirectMessage | None:
-    """``CONTACT_MSG_RECV``: a direct message. Only plain text can be a command."""
+    """``CONTACT_MSG_RECV``: a direct message, plain text only. It is not a command (contract
+    1.3): the engine points its sender to the channel."""
     if p.get("txt_type", PLAIN_TEXT) != PLAIN_TEXT or not p.get("pubkey_prefix"):
         return None
     return DirectMessage(key=p["pubkey_prefix"].lower(), text=(p.get("text") or "").rstrip("\x00").strip())
