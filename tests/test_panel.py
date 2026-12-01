@@ -77,14 +77,17 @@ def test_a_lan_panel_stays_asked_for_so_setup_does_not_quietly_drop_it(tmp_path)
 # ---- the model, and its hooks into the station ----------------------------------------------
 
 import asyncio  # noqa: E402
+import json  # noqa: E402
 import logging  # noqa: E402
 
 from test_station import T0, Clock, FakeRadio, FakeSite, drill, make, stop, until  # noqa: E402
 
 from meshcore_net.checkin import message_id  # noqa: E402
 from meshcore_net.engine import Advert, ChannelMessage, Emit, Heard, Send  # noqa: E402
+from meshcore_net.panel import Panel  # noqa: E402
 from meshcore_net.panelstate import FEED_MAX, PanelState  # noqa: E402
 from meshcore_net.runner import Transmitter  # noqa: E402
+from meshcore_net.store import Store  # noqa: E402
 
 REPEATER_KEY = "a5f0" + "11" * 30
 
@@ -100,9 +103,15 @@ def checkin(st, call: str, ts: int, *, hops: int = 2, snr: float = 9.5,
     return mid
 
 
-def with_panel(st):
-    st.panel = PanelState(st)
-    return st.panel
+def with_panel(st, state: PanelState | None = None) -> PanelState:
+    """A panel on a port of its own (0: any free one), around ``state``."""
+    st.panel = Panel(st, PanelSettings(enabled=True, port=0), state=state or PanelState(st))
+    return st.panel.state
+
+
+async def finish(st, tasks) -> None:
+    await stop(tasks)
+    await st._stop_panel()
 
 
 def feed(panel, now=0):
@@ -122,7 +131,7 @@ def test_a_message_the_mesh_delivers_twice_is_one_line_in_the_feed(tmp_path):
         lines = feed(panel)
         assert [(x["sender"], x["text"], x["hops"]) for x in lines] == [
             ("AI5KC James", "anyone on?", 1), ("AI5KC James", "anyone on?", 1)]
-        await stop(tasks)
+        await finish(st, tasks)
     asyncio.run(t())
 
 
@@ -152,7 +161,7 @@ def test_each_send_shows_in_the_feed_and_then_what_became_of_it(tmp_path):
         out = [x for x in lines if x["dir"] == "out"]
         assert out[0]["text"].startswith("EMCOM EXERCISE") and out[0]["status"] == "failed"
         assert out[1]["text"].startswith("@KJ5HST") and out[1]["status"] == "sent"
-        await stop(tasks)
+        await finish(st, tasks)
     asyncio.run(t())
 
 
@@ -206,7 +215,7 @@ def test_the_panel_looks_only_after_every_send_is_with_the_transmitter(tmp_path)
                     queued_when_seen.append(st.tx.queue.qsize())
                 super().observe(inp, actions, at)
 
-        st.panel = Watching(st)
+        with_panel(st, Watching(st))
         tasks = await st.start()
         for task in tasks:
             if task.get_name() == "transmitter":
@@ -214,7 +223,7 @@ def test_the_panel_looks_only_after_every_send_is_with_the_transmitter(tmp_path)
         drill(st)
         await until(lambda: queued_when_seen)
         assert queued_when_seen[0] >= 1
-        await stop(tasks)
+        await finish(st, tasks)
     asyncio.run(t())
 
 
@@ -227,7 +236,7 @@ def test_a_panel_that_raises_never_stops_a_send_or_the_station(tmp_path, caplog)
             def observe(self, inp, actions, at):
                 raise RuntimeError("the panel broke")
 
-        st.panel = Broken(st)
+        with_panel(st, Broken(st))
         tasks = await st.start()
         await until(lambda: radio.status.connected)
         drill(st)
@@ -236,7 +245,7 @@ def test_a_panel_that_raises_never_stops_a_send_or_the_station(tmp_path, caplog)
         checkin(st, "AI5KC", int(T0) + 30)
         await until(lambda: "net.reception" in site.types())
         await asyncio.sleep(0.05)  # many more ticks, each one failing in the panel
-        await stop(tasks)
+        await finish(st, tasks)
     with caplog.at_level(logging.ERROR, logger="meshcorenet"):
         asyncio.run(t())
     assert caplog.text.count("the panel's observe failed") == 1  # once a minute, not once a tick
@@ -257,7 +266,7 @@ def test_a_station_restarted_in_the_middle_of_a_net_shows_the_same_roster(tmp_pa
         await until(lambda: len(panel.snapshot(first.now_ms())["net"]["roster"]) == 2
                     and sum(len(r["paths"]) for r in panel.snapshot(first.now_ms())["net"]["roster"]) == 3)
         before = panel.snapshot(first.now_ms())["net"]
-        await stop(tasks)
+        await finish(first, tasks)
         first.store.close()
 
         clock.t += 60  # the computer restarts
@@ -265,7 +274,7 @@ def test_a_station_restarted_in_the_middle_of_a_net_shows_the_same_roster(tmp_pa
         again = with_panel(second)
         tasks = await second.start()
         after = again.snapshot(second.now_ms())["net"]
-        await stop(tasks)
+        await finish(second, tasks)
         assert after["open"] and after["id"] == before["id"]
         assert after["roster"] == before["roster"]
         ai5kc = after["roster"][0]
@@ -287,7 +296,7 @@ def test_a_closed_net_stays_on_the_panel_as_the_last_net_even_after_a_restart(tm
         first.put(ChannelMessage("KJ5HST Terrell: !net close", int(T0) + 60))
         await until(lambda: first.engine.net is None and panel.snapshot(first.now_ms())["net"]["status"])
         last = panel.snapshot(first.now_ms())["net"]
-        await stop(tasks)
+        await finish(first, tasks)
         first.store.close()
         assert (last["open"], last["status"], last["kind"]) == (False, "closed_early", "drill")
         assert [r["station"] for r in last["roster"]] == ["AI5KC"] and last["roster"][0]["paths"]
@@ -296,7 +305,7 @@ def test_a_closed_net_stays_on_the_panel_as_the_last_net_even_after_a_restart(tm
         again = with_panel(second)
         tasks = await second.start()
         after = again.snapshot(second.now_ms())["net"]
-        await stop(tasks)
+        await finish(second, tasks)
         assert after == last
     asyncio.run(t())
 
@@ -344,3 +353,140 @@ def test_every_file_the_page_names_is_in_the_package():
     assert all((STATIC / name).is_file() for name in named)
     assert re.search(r'style="|<style', page) is None  # the panel's CSP allows no inline style
     assert re.search(r"<script>|\son[a-z]+=", page) is None  # nor inline script or handlers
+
+
+# ---- the server ------------------------------------------------------------------------------
+
+import socket  # noqa: E402
+
+import aiohttp  # noqa: E402
+
+from meshcore_net.localconfig import LocalConfig as _LocalConfig  # noqa: E402
+from meshcore_net.panel import host_name  # noqa: E402
+from meshcore_net.radio import RadioSettings  # noqa: E402
+
+
+async def get(port: int, path: str, host: str | None = None, **headers):
+    """A GET to the panel, as a browser naming ``host`` would send it."""
+    async with aiohttp.ClientSession() as http:
+        async with http.get(f"http://127.0.0.1:{port}{path}",
+                            headers={"Host": host or f"127.0.0.1:{port}", **headers}) as r:
+            return r.status, r.headers.copy(), await r.read()  # names stay case-insensitive
+
+
+@pytest.mark.parametrize("host, name", [
+    ("localhost:8765", "localhost"), ("127.0.0.1", "127.0.0.1"), ("[::1]:8765", "::1"), ("LOCALHOST.", "localhost"),
+    ("evil.example:8765", "evil.example"), ("", ""), (None, ""), ("[::1", ""),
+])
+def test_the_host_header_is_read_without_its_port(host, name):
+    assert host_name(host) == name
+
+
+def test_the_page_and_its_state_are_served_to_this_computer_only(tmp_path, caplog):
+    async def t():
+        st = make(tmp_path, Clock())
+        with_panel(st)
+        tasks = await st.start()
+        port = st.panel.port
+        status, headers, page = await get(port, "/")
+        assert status == 200 and b"<title>Net station</title>" in page
+        assert headers["Content-Security-Policy"].startswith("default-src 'self'")
+        assert (await get(port, "/static/panel.js"))[0] == 200
+        assert (await get(port, "/static/nothing.js"))[0] == 404
+
+        status, headers, body = await get(port, "/api/state")
+        state = json.loads(body)
+        assert status == 200 and state["run"] == st.panel.state.run and state["waiting"] is None
+        assert int(headers["X-Panel-Now"]) == st.now_ms()
+        tag = headers["ETag"]
+        status, headers, body = await get(port, "/api/state", **{"If-None-Match": tag})
+        assert (status, body, headers["ETag"]) == (304, b"", tag) and "X-Panel-Now" in headers
+        st.put(ChannelMessage("AI5KC James: anyone on?", int(T0)))
+        await until(lambda: feed(st.panel.state))
+        status, headers, body = await get(port, "/api/state", **{"If-None-Match": tag})
+        assert status == 200 and headers["ETag"] != tag and json.loads(body)["feed"][0]["text"] == "anyone on?"
+
+        for host in (f"localhost:{port}", f"[::1]:{port}", "localhost"):
+            assert (await get(port, "/api/state", host))[0] == 200, host
+        for host in (f"evil.example:{port}", "mcarc.org", f"192.168.86.41:{port}"):
+            status, headers, _ = await get(port, "/api/state", host)
+            assert status == 400 and "X-Frame-Options" in headers, host
+        await finish(st, tasks)
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(t())
+    assert not [r for r in caplog.records if r.name == "aiohttp.access"]  # a page asking every second
+
+
+def test_the_panel_says_the_station_is_waiting_for_the_websites_settings(tmp_path):
+    """It starts before anything else, so with no website and no saved config it can say so."""
+    async def t():
+        site = FakeSite()
+        site.down = True
+        st = make(tmp_path, Clock(), site)
+        with_panel(st)
+        starting = asyncio.create_task(st.start())
+        await until(lambda: st.panel.port)
+        status, _, body = await get(st.panel.port, "/api/state")
+        state = json.loads(body)
+        assert status == 200 and state["waiting"] == "the website's settings" and state["net"] is None
+        assert st.engine is None
+        starting.cancel()
+        await asyncio.gather(starting, return_exceptions=True)
+        await st._stop_panel()
+    asyncio.run(t())
+
+
+def test_a_panel_that_cannot_start_is_logged_and_the_station_runs_without_it(tmp_path, caplog):
+    async def t():
+        taken = socket.socket()
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        radio = FakeRadio()
+        st = make(tmp_path, Clock(), radio=radio)
+        st.panel = Panel(st, PanelSettings(enabled=True, port=taken.getsockname()[1]))
+        tasks = await st.start()
+        assert st.panel is None
+        await until(lambda: radio.status.connected)
+        drill(st)
+        await until(lambda: radio.channel_sends)
+        await finish(st, tasks)
+        taken.close()
+    with caplog.at_level(logging.ERROR, logger="meshcorenet"):
+        asyncio.run(t())
+    assert "the panel could not start" in caplog.text and "the station runs without it" in caplog.text
+
+
+def test_config_toml_turns_the_panel_on_and_the_station_stops_it_when_it_stops(tmp_path):
+    async def t():
+        cfg = _LocalConfig(home=tmp_path, station="kd5dx-test", site="http://localhost:4321",
+                           radio=RadioSettings(transport="ble"), key_file=tmp_path / "station.key",
+                           panel=PanelSettings(enabled=True, port=0))
+        from meshcore_net.runner import Station
+        st = Station(cfg, store=None, site=FakeSite(), radio=FakeRadio(), clock=Clock(), clock_synced=lambda: True,
+                     tick_s=0.005, heartbeat_s=0.05, commit=lambda: "abc1234")
+        assert isinstance(st.panel, Panel)
+        running = asyncio.create_task(st.run())
+        await until(lambda: st.engine is not None and st.panel is not None and st.panel.port)
+        port = st.panel.port
+        assert (await get(port, "/api/state"))[0] == 200
+        st.stop()
+        await running
+        assert st.panel is None
+        with pytest.raises(aiohttp.ClientConnectionError):
+            await get(port, "/api/state")
+    asyncio.run(t())
+
+
+def test_the_panel_is_off_unless_config_toml_turns_it_on(tmp_path, caplog):
+    st = make(tmp_path, Clock())
+    assert st.panel is None
+    asyncio.run(st._start_panel())
+    lan = _LocalConfig(home=tmp_path, station="kd5dx-test", site="http://localhost:4321",
+                       radio=RadioSettings(transport="ble"), key_file=tmp_path / "station.key",
+                       panel=PanelSettings.parse({"enabled": True, "listen": "lan"}))
+    from meshcore_net.runner import Station
+    st = Station(lan, store=Store(tmp_path / "x.db"), site=FakeSite(), radio=FakeRadio())
+    assert st.panel is None
+    with caplog.at_level(logging.WARNING, logger="meshcorenet"):
+        asyncio.run(st._start_panel())
+    assert "the panel is off: listen = \"lan\" needs a PIN" in caplog.text
