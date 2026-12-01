@@ -37,6 +37,47 @@ class LocalConfigError(ValueError):
     pass
 
 
+PANEL_PORT = 8765
+PANEL_LISTEN = ("local",)  # "lan" (the home Wi-Fi) comes with the panel's PIN
+
+
+@dataclass(frozen=True)
+class PanelSettings:
+    """``[panel]``: the station's own web page, for the screen of the computer it runs on.
+
+    Off unless ``enabled = true``, so a station that does not want it opens no port. A
+    ``[panel]`` that cannot be used turns the panel off with ``problem`` saying why, and the
+    station runs without it: a typo here must never stop a net."""
+    enabled: bool = False
+    listen: str = "local"
+    port: int = PANEL_PORT
+    problem: str | None = None
+
+    @property
+    def on(self) -> bool:
+        return self.enabled and self.problem is None
+
+    @classmethod
+    def parse(cls, raw: object) -> PanelSettings:
+        if not isinstance(raw, dict):
+            return cls(problem="[panel] is not a table")
+        enabled, listen, port = raw.get("enabled", False), raw.get("listen", "local"), raw.get("port", PANEL_PORT)
+        problems = []
+        if not isinstance(enabled, bool):
+            problems.append(f"enabled = {enabled!r} is not true or false")
+            enabled = False
+        if listen == "lan":
+            problems.append('listen = "lan" needs a PIN, and this version of MeshCoreNet has none yet')
+        elif listen not in PANEL_LISTEN:
+            problems.append(f"listen = {listen!r} is not \"local\"")
+        if not isinstance(listen, str):
+            listen = "local"
+        if type(port) is not int or not 1024 <= port <= 65535:
+            problems.append(f"port = {port!r} is not a port from 1024 to 65535")
+            port = PANEL_PORT
+        return cls(enabled=enabled, listen=listen, port=port, problem="; ".join(problems) or None)
+
+
 def default_home() -> Path:
     return Path(os.environ.get(HOME_ENV) or Path.home() / ".config" / "meshcorenet").expanduser()
 
@@ -49,6 +90,7 @@ class LocalConfig:
     radio: RadioSettings
     key_file: Path
     token_env: str = ""
+    panel: PanelSettings = PanelSettings()
 
     @property
     def token(self) -> str | None:
@@ -95,10 +137,11 @@ class LocalConfig:
         key_file = Path(str(a.get("key", KEY_FILE))).expanduser()
         return cls(home=home, station=station, site=site, radio=radio,
                    key_file=key_file if key_file.is_absolute() else home / key_file,
-                   token_env=str(a.get("token_env", "")))
+                   token_env=str(a.get("token_env", "")), panel=PanelSettings.parse(raw.get("panel", {})))
 
 
-def render(station: str, site: str, radio: RadioSettings, token_env: str = "") -> str:
+def render(station: str, site: str, radio: RadioSettings, token_env: str = "",
+           panel: PanelSettings = PanelSettings()) -> str:
     """The text of ``config.toml``, with a comment on every line a volunteer might change."""
     q = json.dumps  # a JSON string is a valid TOML basic string
     return f"""# MeshCoreNet station settings. Made by `meshcorenet setup`; edit freely, then restart the station.
@@ -118,4 +161,9 @@ tcp_port = {int(radio.tcp_port)}
 [auth]
 key = {q(KEY_FILE)}   # the station's private key, in this folder. Never share it
 token_env = {q(token_env)}   # the token method instead: the environment variable holding the token
+
+[panel]
+enabled = {"true" if panel.enabled else "false"}   # the station's own page, on this computer's screen: http://127.0.0.1:{panel.port}/
+listen = {q(panel.listen)}   # local: this computer only
+port = {int(panel.port)}
 """
