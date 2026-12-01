@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.3
+# MeshCoreNet station API: contract v1.4
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -129,13 +129,15 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   "operators": ["KD5DX", "N0CALL"],
   "emergency_operators": ["N0CALL"],
   "hidden_stations": [],
-  "publish_messages": true,
-  "announcements": { "mode": "count", "count": 1, "every_minutes": null, "include_new": true },
+  "publish_messages": false,
+  "publish_all": ["drill", "emergency"],
+  "announcements": { "mode": "count", "count": 1, "every_minutes": null, "include_new": true,
+                     "emergency_every_minutes": 30 },
   "wording": {
     "scheduled": { "open": "…", "announce": "…", "close": "…" },
     "open": { "open": "…", "announce": "…", "close": "…" },
     "drill": { "open": "…", "announce": "…", "close": "…" },
-    "emergency": { "open": "…", "close": "…" }
+    "emergency": { "open": "…", "announce": "…", "close": "…" }
   },
   "occurrences": [
     { "net_slug": "mesh-net", "title": "MCARC Mesh Net", "date": "2026-12-07",
@@ -159,8 +161,20 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   command from anyone else with *"Emergency nets are limited to the club's emergency net
   control list."* A config without the field (from a site older than 1.1) leaves emergency
   nets to every operator, as before.
+- `publish_messages`: whether everything said on the net channel during a net is sent as
+  `net.message` (`comment`), or only check-ins and the station's own messages.
+- `publish_all` (1.4): the net kinds whose every channel message is sent, whatever
+  `publish_messages` says. mcarc.org sends `["drill", "emergency"]`: in an emergency net the
+  traffic is the record. A config without it (from a site older than 1.4) means `[]`.
 - `announcements`: `count` is set only in `count` mode and `every_minutes` only in `every`
-  mode. The other one is `null`.
+  mode. The other one is `null`. `emergency_every_minutes` (1.4) is the drill and
+  emergency cadence: those nets announce that often for as long as they run, with no cap on
+  the number, and each announcement waits until the channel has been quiet for a minute
+  (skipped if no quiet minute comes within half the cadence). Without it, they use the
+  cadence above.
+- `wording`: an emergency net's `announce` arrives from 1.4. Without it the station does
+  not announce in an emergency net, as before. Every message must fit in 160 bytes with the
+  station's `NAME: ` prefix.
 - `occurrences`: every ACTIVE mesh net for the next 8 weeks, sorted by `opens_at`. A net
   stays in the list until it closes, so a station that restarts mid-net still finds it.
   The times are computed by the same code as the site's calendar feed, so the two cannot
@@ -338,6 +352,14 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.4** (December 2026), all within schema 1:
+- `GET /config` gains `publish_all`, `announcements.emergency_every_minutes` and
+  `wording.emergency.announce`. A station before 1.4 ignores all three: it drops drill and
+  emergency traffic when `publish_messages` is off, and an emergency net does not announce.
+  A 1.4 station given a config from an older site runs every net as before.
+- The station confirms an accepted control command (open, extend, close, …) even when 6
+  answers have gone out in the last minute. Questions and refusals stay rationed.
 
 **1.3** (December 2026), all within schema 1:
 - Commands move from direct messages to the net channel (`!net open 30`, `!net status`, …),
