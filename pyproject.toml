@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "meshcore-net"
-version = "0.3.0.dev0"
+version = "0.4.0.dev0"
 description = "MeshCoreNet: runs a club's scheduled roll-call net on a MeshCore channel and reports it to the club's website"
 readme = "README.md"
 license = {text = "MIT"}
