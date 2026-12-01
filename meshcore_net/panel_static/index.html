@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Net station</title>
+<link rel="stylesheet" href="/static/panel.css">
+<script src="/static/panel.js" defer></script>
+</head>
+<body>
+<header id="band" class="band band-waiting">
+  <div class="band-main">
+    <span class="tally" aria-hidden="true"></span>
+    <div class="band-words">
+      <p id="state" class="state">Connecting to the station</p>
+      <p id="title" class="title"></p>
+    </div>
+  </div>
+  <p id="countdown" class="countdown"></p>
+  <div class="band-side">
+    <span id="radio" class="signal"><span class="lamp" aria-hidden="true"></span>Radio</span>
+    <span id="internet" class="signal"><span class="lamp" aria-hidden="true"></span>Internet</span>
+    <time id="clock" class="clock"></time>
+    <button id="full" class="icon-button" type="button" aria-label="Full screen" hidden>
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+        <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2.2"
+              stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<p id="alert" class="alert" role="alert" hidden></p>
+
+<main id="main">
+  <section id="tab-net" class="tab" role="tabpanel" aria-labelledby="key-net">
+    <p id="net-summary" class="summary"></p>
+    <ol id="roster" class="roster"></ol>
+    <p id="roster-empty" class="empty" hidden></p>
+  </section>
+
+  <section id="tab-channel" class="tab" role="tabpanel" aria-labelledby="key-channel" hidden>
+    <ol id="feed" class="feed"></ol>
+    <p id="feed-empty" class="empty" hidden></p>
+  </section>
+
+  <section id="tab-station" class="tab" role="tabpanel" aria-labelledby="key-station" hidden>
+    <div id="facts" class="facts"></div>
+  </section>
+</main>
+
+<nav class="keys" role="tablist" aria-label="Views">
+  <button id="key-net" class="key" type="button" role="tab" aria-controls="tab-net" aria-selected="true">
+    Net <span id="count" class="count" hidden></span>
+  </button>
+  <button id="key-channel" class="key" type="button" role="tab" aria-controls="tab-channel" aria-selected="false">
+    Channel
+  </button>
+  <button id="key-station" class="key" type="button" role="tab" aria-controls="tab-station" aria-selected="false">
+    Station
+  </button>
+</nav>
+</body>
+</html>

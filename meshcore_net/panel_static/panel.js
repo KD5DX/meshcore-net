@@ -1,0 +1,414 @@
+/* The station's panel: asks the station for its state once a second and draws it.
+
+   Everything shown here came over the air or from the website, so text is only ever set
+   with textContent: never innerHTML. A test checks this file for innerHTML. */
+"use strict";
+
+(() => {
+  const POLL_MS = 1000;
+  const LOST_AFTER_MS = 5000;
+  const PATHS_SHOWN = 3;
+
+  const $ = (id) => document.getElementById(id);
+
+  /** An element with a class and text (set as text, never as markup). */
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+
+  let state = null;
+  let etag = null;
+  let offset = 0;          // the station's clock minus this device's
+  let answeredAt = 0;      // when the station last answered, by this device's clock
+  let lastError = "";
+
+  const serverNow = () => Date.now() + offset;
+
+  // ---- time --------------------------------------------------------------------------------
+
+  const formats = new Map();
+  function fmt(ms, options) {
+    const tz = state && state.station.timezone ? state.station.timezone : undefined;
+    const key = JSON.stringify([tz, options]);
+    if (!formats.has(key)) {
+      try {
+        formats.set(key, new Intl.DateTimeFormat(undefined, { ...options, timeZone: tz }));
+      } catch (e) {
+        formats.set(key, new Intl.DateTimeFormat(undefined, options));
+      }
+    }
+    return formats.get(key).format(new Date(ms));
+  }
+  const time = (ms) => fmt(ms, { hour: "numeric", minute: "2-digit" });
+  const day = (ms) => fmt(ms, { weekday: "short", month: "short", day: "numeric" });
+
+  /** "42:10" under an hour, "1 h 05 min" under a day, "5 d 21 h" beyond. */
+  function span(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}:${String(s % 60).padStart(2, "0")}`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} h ${String(m % 60).padStart(2, "0")} min`;
+    return `${Math.floor(h / 24)} d ${h % 24} h`;
+  }
+
+  // ---- words -------------------------------------------------------------------------------
+
+  const STATUS = {
+    closed: "closed on time",
+    closed_early: "closed early",
+    stopped: "stopped",
+    missed: "missed",
+    skipped: "skipped",
+  };
+  const SENT = { queued: "sending", sent: "sent", failed: "not sent", dropped: "dropped" };
+
+  function hopsLabel(hops) {
+    if (hops === null || hops === undefined) return "hops not known";
+    if (hops === 0) return "heard direct";
+    return `${hops} hop${hops === 1 ? "" : "s"}`;
+  }
+
+  function hopName(hop) {
+    const name = hop.name || `#${hop.hash}`;
+    return hop.ambiguous ? `${name} (probably)` : name;
+  }
+
+  function routeText(copy) {
+    if (!copy.via || copy.via.length === 0) return "heard direct";
+    return `via ${copy.via.map(hopName).join(" → ")}`;
+  }
+
+  /** The rest of a node's name without its callsign: "Sir Lancelot N5VYS" → "Sir Lancelot". */
+  function senderRest(call, sender) {
+    if (!sender) return "";
+    if (!call) return sender.trim();
+    const c = call.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return sender
+      .replace(new RegExp(`\\(\\s*${c}\\s*\\)`, "gi"), " ")
+      .replace(new RegExp(`(^|[^A-Za-z0-9])${c}(?=$|[^A-Za-z0-9])`, "gi"), "$1")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s,;:·_-]+|[\s,;:·_-]+$/g, "")
+      .trim();
+  }
+
+  /** What a check-in said, without the callsign and the name already shown beside it. */
+  function saidText(entry) {
+    const rest = senderRest(entry.station, entry.sender);
+    let text = entry.text || "";
+    for (const word of [entry.station, ...rest.split(" ")]) {
+      if (!word) continue;
+      const w = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      text = text.replace(new RegExp(`(^|\\s)${w}(?=\\s|$)`, "i"), "$1");
+    }
+    text = text.replace(/\s+/g, " ").trim();
+    return [rest, text].filter(Boolean).join("  ");
+  }
+
+  // ---- the band ----------------------------------------------------------------------------
+
+  function band() {
+    const b = $("band");
+    const lost = answeredAt && Date.now() - answeredAt > LOST_AFTER_MS;
+    let cls = "band-idle";
+    let stateText = "Idle";
+    let title = "";
+    let countdown = "";
+    if (!state) {
+      cls = "band-waiting";
+      stateText = "Connecting to the station";
+    } else if (state.waiting) {
+      cls = "band-waiting";
+      stateText = `Waiting for ${state.waiting}`;
+    } else if (state.net && state.net.open) {
+      const n = state.net;
+      cls = n.kind === "emergency" ? "band-emergency" : n.kind === "drill" ? "band-exercise" : "band-air";
+      stateText = n.kind === "emergency" ? "Emergency net" : n.kind === "drill" ? "EmCom exercise" : "On the air";
+      title = `${n.title}, until ${n.until}`;
+      countdown = `${span(n.closes_at - serverNow())} left`;
+    } else if (state.next) {
+      title = `Next: ${state.next.title}, ${day(state.next.opens_at)} at ${time(state.next.opens_at)}`;
+      countdown = `in ${span(state.next.opens_at - serverNow())}`;
+    } else {
+      title = "No net scheduled";
+    }
+    if (lost) cls += " band-lost";
+    b.className = `band ${cls}`;
+    $("state").textContent = stateText;
+    $("title").textContent = title;
+    $("countdown").textContent = countdown;
+    $("clock").textContent = time(serverNow());
+  }
+
+  function signals() {
+    const radio = $("radio");
+    const internet = $("internet");
+    if (!state) {
+      radio.className = internet.className = "signal";
+      return;
+    }
+    const r = state.health.radio;
+    radio.className = `signal ${r.connected ? "signal-ok" : "signal-bad"}`;
+    radio.title = r.connected ? `Connected to ${r.node_name || "the node"}` : r.problem || "Not connected";
+    const ok = state.health.internet === "ok";
+    internet.className = `signal ${ok ? "signal-ok" : "signal-bad"}`;
+    internet.title = ok ? "The website answers" : `The website: ${state.health.internet}`;
+  }
+
+  function alert() {
+    const a = $("alert");
+    let text = "";
+    if (answeredAt && Date.now() - answeredAt > LOST_AFTER_MS) {
+      const ago = Math.round((Date.now() - answeredAt) / 1000);
+      text = `No answer from the station for ${ago} s${lastError ? ` (${lastError})` : ""}. ` +
+        "What you see may be out of date.";
+    } else if (state && !state.health.radio.connected) {
+      text = `The radio is not connected${state.health.radio.problem ? `: ${state.health.radio.problem}` : ""}. ` +
+        "Nothing can be heard or sent until it is.";
+    } else if (state && state.health.internet !== "ok" && state.net && state.net.open) {
+      text = `The website cannot be reached (${state.health.internet}). The net runs on; ` +
+        `${state.health.outbox.waiting} event(s) wait to go up.`;
+    }
+    a.textContent = text;
+    a.hidden = !text;
+  }
+
+  // ---- the net -----------------------------------------------------------------------------
+
+  function net() {
+    const roster = $("roster");
+    const empty = $("roster-empty");
+    const summary = $("net-summary");
+    const count = $("count");
+    roster.replaceChildren();
+    summary.replaceChildren();
+    const n = state && state.net;
+    if (!n) {
+      count.hidden = true;
+      empty.replaceChildren(document.createTextNode(
+        state && state.waiting ? "The roster appears once the station has the website's settings."
+          : "No net has run on this station in the last 30 days."));
+      empty.hidden = false;
+      return;
+    }
+    count.textContent = String(n.roster.length);
+    count.hidden = false;
+
+    const kind = n.kind_name || n.kind;
+    const opened = n.opened_at ? `opened ${time(n.opened_at)}` : "";
+    if (n.open) {
+      summary.append(el("strong", "", n.title), `, ${kind}, ${opened}` +
+        (n.opened_by ? ` by ${n.opened_by}` : "") + `. ${n.roster.length} checked in.`);
+    } else {
+      const closed = n.closed_at ? `, ${STATUS[n.status] || n.status || "closed"} at ${time(n.closed_at)}` : "";
+      summary.append("Last net: ", el("strong", "", n.title),
+        `, ${kind}, ${day(n.opened_at || n.opens_at)}, ${opened}${closed}. ${n.roster.length} checked in.`);
+    }
+
+    if (n.roster.length === 0) {
+      empty.replaceChildren(
+        n.open ? "No check-ins yet. Members check in on the channel with " : "Nobody checked in.",
+        ...(n.open ? [el("code", "", "!net qni CALL NAME CITY"), "."] : []));
+      empty.hidden = false;
+      return;
+    }
+    empty.hidden = true;
+    for (const entry of n.roster) roster.append(entryRow(entry));
+  }
+
+  function entryRow(entry) {
+    const li = el("li", "entry");
+    const tone = entry.hops === null || entry.hops === undefined ? "unknown" : Math.min(entry.hops, 3);
+    const hops = el("span", `hops hops-${tone}`, entry.hops === null || entry.hops === undefined ? "?" : entry.hops);
+    hops.title = hopsLabel(entry.hops);
+
+    const who = el("div", "who");
+    who.append(el("span", "call", entry.station), el("span", "said", saidText(entry)));
+
+    const when = el("div", "when");
+    if (entry.snr !== null && entry.snr !== undefined) when.append(el("span", "snr", `${entry.snr} dB`), "  ");
+    when.append(time(entry.at));
+
+    const route = el("div", "route");
+    const copies = entry.paths || [];
+    if (copies.length === 0) {
+      route.append(el("div", "route-line", "path not captured"));
+    }
+    for (const copy of copies.slice(0, PATHS_SHOWN)) route.append(el("div", "route-line", routeText(copy)));
+    if (copies.length > PATHS_SHOWN) {
+      route.append(el("div", "route-line", `and ${copies.length - PATHS_SHOWN} more path(s)`));
+    }
+    li.append(hops, who, when, route);
+    return li;
+  }
+
+  // ---- the channel -------------------------------------------------------------------------
+
+  function channel() {
+    const feed = $("feed");
+    const empty = $("feed-empty");
+    feed.replaceChildren();
+    const lines = state ? state.feed : [];
+    if (lines.length === 0) {
+      const where = state && state.station.channel ? ` on ${state.station.channel}` : "";
+      empty.textContent = `Nothing heard${where} since the station started.`;
+      empty.hidden = false;
+      return;
+    }
+    empty.hidden = true;
+    for (let i = lines.length - 1; i >= 0; i--) feed.append(feedLine(lines[i]));
+  }
+
+  function feedLine(line) {
+    const kind = line.dir === "in" ? (line.kind ? ` line-${line.kind}` : "") : ` line-${line.dir}`;
+    const li = el("li", `line${kind}`);
+    const body = el("div", "line-body");
+    if (line.dir === "dm") {
+      body.append(el("span", "line-from", `To ${line.to}`), el("span", "line-text", line.text));
+    } else {
+      body.append(el("span", "line-from", line.sender || "unknown"), el("span", "line-text", line.text));
+    }
+    if (line.status) body.append(el("span", `tag tag-${line.status}`, SENT[line.status] || line.status));
+
+    const meta = [];
+    if (line.dir === "in") {
+      if (line.kind === "checkin") meta.push("checked in");
+      if (line.kind === "command") meta.push("command");
+      if (line.hops !== null && line.hops !== undefined) meta.push(hopsLabel(line.hops));
+      if (line.snr !== null && line.snr !== undefined) meta.push(`SNR ${line.snr} dB`);
+    } else if (line.dir === "dm") {
+      meta.push("direct message");
+    }
+    if (meta.length) body.append(el("span", "line-meta", meta.join(", ")));
+    li.append(el("time", "line-time", time(line.at)), body);
+    return li;
+  }
+
+  // ---- the station -------------------------------------------------------------------------
+
+  function group(name, rows) {
+    const g = el("section", "group");
+    g.append(el("h2", "group-name", name));
+    const dl = el("dl");
+    for (const [label, value, bad] of rows) {
+      if (value === null || value === undefined || value === "") continue;
+      dl.append(el("dt", "", label), el("dd", bad ? "fact-bad" : "", value));
+    }
+    g.append(dl);
+    return g;
+  }
+
+  function station() {
+    const facts = $("facts");
+    facts.replaceChildren();
+    if (!state) return;
+    const s = state.station;
+    const h = state.health;
+    const r = h.radio;
+    facts.append(
+      group("Radio", [
+        ["Node", r.connected ? `Connected to ${r.node_name || "the node"}` : "Not connected", !r.connected],
+        ["Problem", r.problem, true],
+        ["Link", r.transport],
+        ["Channel", s.channel ? `${s.channel}${r.channel_slot !== null ? `, slot ${r.channel_slot}` : ""}` : null],
+        ["Firmware", r.firmware],
+        ["Battery", r.battery_mv ? `${(r.battery_mv / 1000).toFixed(2)} V` : null],
+      ]),
+      group("Website", [
+        ["Address", s.site],
+        ["Internet", h.internet === "ok" ? "Reaching the website" : h.internet, h.internet !== "ok"],
+        ["Events sent", `${h.delivered} since the station started`],
+        ["Waiting", `${h.outbox.waiting} event(s)`, h.outbox.waiting > 50],
+        ["Refused", h.outbox.refused ? `${h.outbox.refused} event(s)` : "none", h.outbox.refused > 0],
+      ]),
+      group("Next net", state.next ? [
+        ["Net", state.next.title],
+        ["Opens", `${day(state.next.opens_at)}, ${time(state.next.opens_at)}`],
+        ["Closes", state.next.until],
+      ] : [["Net", "None scheduled"]]),
+      group("This station", [
+        ["Station", s.id],
+        ["Node name", s.node_name],
+        ["Running since", s.started_at ? `${day(s.started_at)}, ${time(s.started_at)}` : null],
+        ["MeshCoreNet", s.commit ? `${s.version} (${s.commit})` : s.version],
+      ]),
+    );
+  }
+
+  // ---- the loop ----------------------------------------------------------------------------
+
+  function render() {
+    net();
+    channel();
+    station();
+    tick();
+  }
+
+  function tick() {
+    band();
+    signals();
+    alert();
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch("/api/state", {
+        cache: "no-store",
+        headers: etag ? { "If-None-Match": etag } : {},
+      });
+      const now = Number(r.headers.get("X-Panel-Now"));
+      if (now) offset = now - Date.now();
+      if (r.status === 200) {
+        etag = r.headers.get("ETag");
+        state = await r.json();
+        answeredAt = Date.now();
+        lastError = "";
+        render();
+      } else if (r.status === 304) {
+        answeredAt = Date.now();
+        lastError = "";
+      } else {
+        lastError = `it answered ${r.status}`;
+      }
+    } catch (e) {
+      lastError = "it cannot be reached";
+      if (!answeredAt) answeredAt = Date.now() - LOST_AFTER_MS - 1;
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  // ---- the keys ----------------------------------------------------------------------------
+
+  const TABS = ["net", "channel", "station"];
+
+  function show(name) {
+    for (const t of TABS) {
+      const on = t === name;
+      $(`key-${t}`).setAttribute("aria-selected", String(on));
+      $(`tab-${t}`).hidden = !on;
+    }
+    $("main").scrollTop = 0;
+    try { localStorage.setItem("panel-tab", name); } catch (e) { /* private mode */ }
+  }
+
+  for (const t of TABS) $(`key-${t}`).addEventListener("click", () => show(t));
+  let saved = null;
+  try { saved = localStorage.getItem("panel-tab"); } catch (e) { /* private mode */ }
+  show(TABS.includes(saved) ? saved : "net");
+
+  const full = $("full");
+  if (document.fullscreenEnabled) {
+    full.hidden = false;
+    full.addEventListener("click", () => {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    });
+  }
+
+  setInterval(tick, 1000);
+  tick();
+  poll();
+})();

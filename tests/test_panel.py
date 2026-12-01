@@ -319,3 +319,28 @@ def test_the_outbox_is_counted_at_most_every_5_seconds(tmp_path):
     for ms in (0, 1000, 4999, 5000, 5001, 10_000):
         panel.snapshot(ms)
     assert len(counts) == 3
+
+
+# ---- the page --------------------------------------------------------------------------------
+
+import re  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+STATIC = Path(__file__).parent.parent / "meshcore_net" / "panel_static"
+
+
+def test_the_page_never_puts_text_from_the_air_into_markup():
+    """Everything the page shows came over the air or from the website: it is set as text."""
+    script = (STATIC / "panel.js").read_text()
+    code = re.sub(r"/\*.*?\*/", "", script, flags=re.S)  # the comment that names the rule
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+        assert sink not in code, sink
+
+
+def test_every_file_the_page_names_is_in_the_package():
+    page = (STATIC / "index.html").read_text()
+    named = re.findall(r'(?:href|src)="/static/([^"]+)"', page)
+    assert sorted(named) == ["panel.css", "panel.js"]
+    assert all((STATIC / name).is_file() for name in named)
+    assert re.search(r'style="|<style', page) is None  # the panel's CSP allows no inline style
+    assert re.search(r"<script>|\son[a-z]+=", page) is None  # nor inline script or handlers

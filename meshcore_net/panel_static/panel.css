@@ -1,0 +1,309 @@
+/* The station's panel. Made first for the Pi's 800x480 touchscreen, read from arm's length,
+   often in a dark room; it also works on a phone. The club's navy and amber; red only while
+   a net is on the air. No web fonts: the panel must work with the internet down. */
+
+:root {
+  --night: #0e1626;      /* the ground */
+  --navy: #1a2744;       /* the club's navy: surfaces */
+  --rule: #2c3b5e;
+  --ink: #e8edf7;
+  --muted: #9aa8c4;
+  --amber: #d4982a;      /* the club's amber: the station speaking, and focus */
+  --tally: #c62f2f;      /* on the air */
+  --lamp-ok: #3ccf7a;
+  --lamp-bad: #ff6b61;
+  --ring: #8da2cc;       /* outlines the hop badges against the dark ground */
+
+  /* Hop tones: the website's (mesh-display.ts HOP_TONES), white numerals on every one. */
+  --hop-0: #166534;
+  --hop-1: #1a2744;
+  --hop-2: #805814;
+  --hop-3: #9f1239;
+  --hop-unknown: #4a6a9e;
+
+  --text-s: 0.8125rem;   /* 13px */
+  --text-m: 0.9375rem;   /* 15px */
+  --text-l: 1.0625rem;   /* 17px: body */
+  --text-xl: 1.3125rem;  /* 21px */
+  --text-xxl: 2rem;      /* 32px: the countdown */
+
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  height: 100dvh;
+  background: var(--night);
+  color: var(--ink);
+  font: 400 var(--text-l)/1.35 system-ui, "Piboto", "Roboto", "Segoe UI", "DejaVu Sans", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+}
+
+p, ol { margin: 0; padding: 0; }
+ol { list-style: none; }
+
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+
+/* ---- the tally band ---------------------------------------------------------------------- */
+
+.band {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 1rem;
+  min-height: 4rem;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  background: var(--navy);
+  border-bottom: 1px solid var(--rule);
+}
+
+.band-main { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+.band-words { min-width: 0; }
+
+.tally {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 50%;
+  background: var(--rule);
+  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 0.08);
+}
+
+.state { font-size: var(--text-xl); font-weight: 700; letter-spacing: 0.01em; }
+.title {
+  font-size: var(--text-m);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.countdown { font-size: var(--text-xxl); font-weight: 700; line-height: 1; white-space: nowrap; }
+
+.band-side { display: flex; align-items: center; gap: 0.875rem; }
+
+.signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: var(--text-s);
+  color: var(--muted);
+}
+.lamp { width: 0.625rem; height: 0.625rem; border-radius: 50%; background: var(--rule); }
+.signal-ok .lamp { background: var(--lamp-ok); box-shadow: 0 0 0.5rem rgb(60 207 122 / 0.55); }
+.signal-bad { color: var(--lamp-bad); font-weight: 700; }
+.signal-bad .lamp { background: var(--lamp-bad); box-shadow: 0 0 0.5rem rgb(255 107 97 / 0.6); }
+
+.clock { font-size: var(--text-xl); font-weight: 600; min-width: 4.5ch; text-align: right; }
+
+.icon-button {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.5rem;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* On the air: the band lights. */
+.band-air { background: var(--tally); border-bottom-color: #e05b50; }
+.band-air .tally { background: #fff; box-shadow: 0 0 0.75rem rgb(255 255 255 / 0.8); }
+.band-air .title { color: #ffe1dd; }
+.band-air .signal { color: #ffe1dd; }
+.band-air .icon-button { border-color: rgb(255 255 255 / 0.45); }
+
+/* An EmCom exercise: amber, so it is never mistaken for the real thing. */
+.band-exercise { background: var(--amber); color: #1b1305; border-bottom-color: #f0c063; }
+.band-exercise .tally { background: #1b1305; }
+.band-exercise .title, .band-exercise .signal { color: #3a2a0b; }
+.band-exercise .signal-bad { color: #7a0d0d; }
+.band-exercise .icon-button { border-color: rgb(27 19 5 / 0.45); }
+
+/* An emergency net: red, outlined in white. */
+.band-emergency { background: var(--tally); box-shadow: inset 0 0 0 4px #fff; border-bottom-color: #fff; }
+.band-emergency .tally { background: #fff; }
+.band-emergency .title, .band-emergency .signal { color: #ffe1dd; }
+.band-emergency .icon-button { border-color: rgb(255 255 255 / 0.45); }
+
+.band-waiting .state, .band-lost .state { color: var(--muted); }
+
+/* ---- the alert under the band ----------------------------------------------------------- */
+
+.alert {
+  padding: 0.5rem 1rem;
+  background: #3b1013;
+  border-bottom: 2px solid var(--lamp-bad);
+  color: #ffd9d5;
+  font-size: var(--text-m);
+  font-weight: 600;
+}
+
+/* ---- the views --------------------------------------------------------------------------- */
+
+main { overflow-y: auto; overscroll-behavior: contain; }
+.tab { padding: 0.625rem 1rem 1rem; }
+
+.summary { color: var(--muted); font-size: var(--text-m); padding-bottom: 0.5rem; }
+.summary strong { color: var(--ink); font-weight: 600; }
+
+.empty {
+  margin-top: 1.5rem;
+  max-width: 34rem;
+  color: var(--muted);
+  font-size: var(--text-l);
+}
+.empty code { color: var(--ink); font-family: inherit; font-weight: 600; }
+
+/* The roster: one check-in per row, in the order they came in. */
+.roster { display: grid; }
+.entry {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+  column-gap: 0.75rem;
+  row-gap: 0.125rem;
+  align-items: center;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--rule);
+}
+.entry:first-child { border-top: 0; }
+
+.hops {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  border: 2px solid var(--ring);
+  background: var(--hop-unknown);
+  color: #fff;
+  font-weight: 700;
+  font-size: var(--text-l);
+}
+.hops-0 { background: var(--hop-0); }
+.hops-1 { background: var(--hop-1); }
+.hops-2 { background: var(--hop-2); }
+.hops-3 { background: var(--hop-3); }
+
+.who { display: flex; align-items: baseline; gap: 0.625rem; min-width: 0; }
+.call { font-size: var(--text-xl); font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+.said {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.when { color: var(--muted); font-size: var(--text-m); text-align: right; white-space: nowrap; }
+.snr { color: var(--ink); }
+.route {
+  grid-column: 2 / 4;
+  color: var(--muted);
+  font-size: var(--text-s);
+  line-height: 1.4;
+}
+.route-line { overflow-wrap: anywhere; }
+
+/* The channel: newest first. */
+.feed { display: grid; }
+.line {
+  display: grid;
+  grid-template-columns: 4.75rem minmax(0, 1fr);
+  column-gap: 0.75rem;
+  padding: 0.4375rem 0 0.4375rem 0.625rem;
+  border-top: 1px solid var(--rule);
+  border-left: 3px solid transparent;
+}
+.line:first-child { border-top: 0; }
+.line-time { color: var(--muted); font-size: var(--text-m); padding-top: 0.0625rem; }
+.line-body { min-width: 0; }
+.line-from { font-weight: 700; margin-right: 0.5rem; }
+.line-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.line-meta { display: block; color: var(--muted); font-size: var(--text-s); margin-top: 0.125rem; }
+
+.line-out { border-left-color: var(--amber); }
+.line-out .line-from { color: var(--amber); }
+.line-dm { border-left-color: var(--rule); }
+.line-command .line-text { color: var(--muted); }
+.line-checkin .line-from::before { content: "\2713\00a0"; color: var(--lamp-ok); }
+
+.tag {
+  display: inline-block;
+  margin-left: 0.375rem;
+  padding: 0 0.375rem;
+  border-radius: 0.25rem;
+  font-size: var(--text-s);
+  font-weight: 600;
+  background: var(--navy);
+  color: var(--muted);
+}
+.tag-sent { color: var(--lamp-ok); }
+.tag-failed, .tag-dropped { background: #3b1013; color: #ffb3ab; }
+
+/* The station: facts in groups. */
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.75rem 1.5rem;
+}
+.group { padding-top: 0.375rem; border-top: 2px solid var(--rule); }
+.group-name { font-size: var(--text-m); font-weight: 700; color: var(--amber); margin: 0 0 0.25rem; }
+.group dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.125rem 0.75rem; }
+.group dt { color: var(--muted); font-size: var(--text-m); }
+.group dd { margin: 0; overflow-wrap: anywhere; }
+.fact-bad { color: var(--lamp-bad); font-weight: 600; }
+
+/* ---- the soft keys ----------------------------------------------------------------------- */
+
+.keys {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid var(--rule);
+  background: var(--navy);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.key {
+  min-height: 3.25rem;
+  border: 0;
+  border-left: 1px solid var(--rule);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-l);
+  font-weight: 600;
+  cursor: pointer;
+}
+.key:first-child { border-left: 0; }
+.key[aria-selected="true"] { color: var(--ink); box-shadow: inset 0 3px 0 var(--amber); background: #22325a; }
+.count {
+  display: inline-block;
+  min-width: 1.75rem;
+  margin-left: 0.375rem;
+  padding: 0 0.375rem;
+  border-radius: 0.875rem;
+  background: var(--amber);
+  color: #1b1305;
+  font-weight: 700;
+}
+
+/* ---- a phone ----------------------------------------------------------------------------- */
+
+@media (max-width: 40rem) {
+  .band { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0.25rem; }
+  .countdown { font-size: var(--text-xl); }
+  .band-side { grid-column: 1 / -1; justify-content: space-between; }
+  .entry { grid-template-columns: 2.75rem minmax(0, 1fr); }
+  .when { grid-column: 2; text-align: left; }
+  .route { grid-column: 1 / -1; }
+  .line { grid-template-columns: minmax(0, 1fr); }
+}
