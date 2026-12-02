@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.4
+# MeshCoreNet station API: contract v1.5
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -213,11 +213,11 @@ At most **100 events** and **256 KB**. Each event is
 |---|---|
 | `net.opened` | `net` (own), `kind` (`scheduled`/`open`/`drill`/`emergency`), `title` ≤ 200, `channel` ≤ 100, `opens_at`, `closes_at` (after `opens_at`); `net_slug` and `date` (YYYY-MM-DD) required for `scheduled`, else `?`; `opened_by?` (callsign, for a commanded net) |
 | `net.changed` | `net` (own), `closes_at` |
-| `net.message` | `net`, `msg` (hex, 8–64), `sender` ≤ 100, `text` ≤ 500, `kind` (`checkin`/`comment`/`bot`), `station?` (the sender's callsign) ≤ 40, `grid?` (Maidenhead), `loc?` `{lat, lon, src?}`, `hops?` 0–64, `snr?` |
+| `net.message` | `net`, `msg` (hex, 8–64), `sender` ≤ 100, `text` ≤ 500, `kind` (`checkin`/`comment`/`bot`), `station?` (the sender's callsign) ≤ 40, `grid?` (Maidenhead), `loc?` `{lat, lon, src?}`, `hops?` 0–64, `snr?`, `by?` (1.5: for a `bot` message typed on the station's own panel, the callsign of who typed it) ≤ 20 |
 | `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
 | `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
-| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex; only before 1.3, when commands came by direct message: the sender's key), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`; before 1.3 also `unknown-node`/`key-mismatch`) |
+| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex; only before 1.3, when commands came by direct message: the sender's key), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; then `accepted` means it did what was asked, as in `console.command`) |
 | `operator.pinned` | Before 1.3 only (a station from 1.3 never sends it; a site still accepts it): `call`, `key_fp` (hex) |
 | `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, a net already open or no net open, and `reply` says why) |
 
@@ -354,6 +354,15 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.5** (December 2026), all within schema 1:
+- `command` gains `via?`: `"panel"` for a command pressed on the station's own panel (its
+  screen, or a device on the home Wi-Fi signed in with the panel's PIN). With `via`,
+  `accepted` means the command did what was asked, as in `console.command`; the station checks
+  the callsign pressing against `operators`, and `emergency_operators` as for every command.
+- `net.message` gains `by?`: on a `bot` message typed on the panel, the callsign of who typed it.
+- A site from before 1.5 keeps both fields in the event's data as sent and shows nothing new.
+  A station from before 1.5 never sends them.
 
 **1.4** (December 2026), all within schema 1:
 - `GET /config` gains `publish_all`, `announcements.emergency_every_minutes` and

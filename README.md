@@ -95,9 +95,16 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 With `enabled = true` under `[panel]` in `config.toml`, the station serves a page of its own
 at http://127.0.0.1:8765/, for the screen of the computer it runs on: the net and its
 check-ins with their paths, everything said on the channel, and the radio, the website and
-the outbox. It works with the internet down. For now it only shows; it answers only to that
-computer, and it is off unless turned on. A panel that cannot start is logged, and the
+the outbox. It works with the internet down. It is off unless turned on, and answers only
+that computer unless told otherwise (below). A panel that cannot start is logged, and the
 station runs without it.
+
+It also runs the net: open a net, an EmCom exercise or an emergency net, extend, close, stop
+and status, and Say on the channel as the station. Whoever presses chooses their callsign,
+which must be on the website's net control list (and its emergency list for an emergency net);
+the station decides every press as it decides the website console's, runs each one once, and
+answers on the panel, never on the air. The website sees each press as a `command` with
+`via: "panel"`, and a Say during a net as part of its record with who typed it.
 
 With `listen = "lan"` it also answers phones and computers on the home Wi-Fi, at
 `http://<hostname>.local:8765/`. Each signs in once with the PIN set by
