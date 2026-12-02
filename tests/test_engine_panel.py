@@ -182,3 +182,23 @@ def test_state_saved_before_the_panel_had_controls_still_loads():
     run = Run(config(occurrences=()), state=old)
     assert answers(press(run, "r1", "NET STATUS"))[0].accepted
     run.do(Tick())
+
+
+import os  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.skipif(not os.environ.get("MCARC_DIR"), reason="set MCARC_DIR to a KD5DX/mcarc checkout with "
+                                                           "node_modules to check with the website's validator")
+def test_the_website_accepts_the_panels_events(tmp_path):
+    from test_contract import website_problems
+    run = Run(config(occurrences=()))
+    exercise_open(run)
+    say(run, "s1", "Shelter at the high school needs water")
+    press(run, "r2", "NET OPEN 30", by="W5XYZ")
+    events = [{"seq": i + 1, "type": e.type, "at": e.at, "data": e.data} for i, e in enumerate(run.events())]
+    assert {e["type"] for e in events} >= {"command", "net.opened", "net.message"}
+    body = {"schema": 1, "station": STATION, "events": events}
+    assert website_problems(Path(os.environ["MCARC_DIR"]), [(body, STATION)], tmp_path) == [[]]

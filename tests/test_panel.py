@@ -811,3 +811,122 @@ def test_panel_demo_on_the_wifi_makes_up_a_pin_and_says_how_to_change_it(capsys)
         await asyncio.gather(demo, return_exceptions=True)
         assert not st.cfg.home.exists()
     asyncio.run(t())
+
+
+# ---- the controls and Say ----------------------------------------------------------------------
+
+def rid(n: int) -> str:
+    return f"request-{n:04d}"
+
+
+def test_a_button_opens_an_exercise_the_website_hears_it_was_the_panel_and_a_retry_runs_once(tmp_path):
+    async def t():
+        site, radio = FakeSite(), FakeRadio()
+        st = make(tmp_path, Clock(), site, radio)
+        with_panel(st)
+        tasks = await st.start()
+        await until(lambda: radio.status.connected)
+        body = {"req_id": rid(1), "verb": "exercise", "minutes": 40, "by": "KJ5HST"}
+        status, _, raw = await post(st.panel.port, "/api/command", body)
+        answer = json.loads(raw)
+        assert status == 200 and answer["accepted"] and answer["reply"].startswith("EmCom exercise open until")
+        await until(lambda: radio.channel_sends and "net.opened" in site.types())
+        again = await post(st.panel.port, "/api/command", body)  # a retry after a Wi-Fi drop
+        assert json.loads(again[2]) == answer
+        await until(lambda: "command" in site.types())
+        commands = [e["data"] for e in site.stored.values() if e["type"] == "command"]
+        assert commands == [{"from_call": "KJ5HST", "text": "NET EXERCISE 40", "accepted": True, "reason": None,
+                             "via": "panel"}]
+        assert site.types().count("net.opened") == 1 and len(radio.channel_sends) == 1
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_a_say_from_the_panel_during_a_net_reaches_the_website_with_who_typed_it(tmp_path):
+    async def t():
+        site, radio = FakeSite(), FakeRadio()
+        st = make(tmp_path, Clock(), site, radio)
+        with_panel(st)
+        tasks = await st.start()
+        await until(lambda: radio.status.connected)
+        await post(st.panel.port, "/api/command", {"req_id": rid(1), "verb": "exercise", "by": "KJ5HST"})
+        status, _, raw = await post(st.panel.port, "/api/say",
+                                    {"req_id": rid(2), "text": "Shelter needs water", "by": "KJ5HST"})
+        assert status == 200 and json.loads(raw) == {"reply": "On its way to the channel.", "accepted": True}
+        await until(lambda: any(e["type"] == "net.message" and e["data"].get("by") for e in site.stored.values()))
+        said = [e["data"] for e in site.stored.values() if e["type"] == "net.message" and e["data"].get("by")]
+        assert said[0]["text"] == "Shelter needs water" and said[0]["by"] == "KJ5HST" and said[0]["kind"] == "bot"
+        assert ("Shelter needs water", said[0]["msg"]) and radio.channel_sends[-1][0] == "Shelter needs water"
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_a_button_with_no_answer_in_time_is_504_and_says_to_check_before_pressing_again(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        st.panel = Panel(st, PanelSettings(enabled=True, port=0), answer_s=0.2)
+        tasks = await st.start()
+        for task in tasks:
+            if task.get_name() == "input":
+                task.cancel()  # nothing takes from the queue now
+        status, _, raw = await post(st.panel.port, "/api/command", {"req_id": rid(1), "verb": "status", "by": "KJ5HST"})
+        assert status == 504 and "check the band" in json.loads(raw)["reply"]
+        assert not st._panel_waiting  # nothing left waiting for ever
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_while_the_station_waits_for_the_website_a_button_is_refused_not_kept_for_later(tmp_path):
+    async def t():
+        site = FakeSite()
+        site.down = True
+        st = make(tmp_path, Clock(), site)
+        with_panel(st)
+        starting = asyncio.create_task(st.start())
+        await until(lambda: st.panel.port)
+        status, _, raw = await post(st.panel.port, "/api/command", {"req_id": rid(1), "verb": "open", "by": "KJ5HST"})
+        assert status == 503 and "still starting" in json.loads(raw)["reply"]
+        assert st.queue.empty()
+        starting.cancel()
+        await asyncio.gather(starting, return_exceptions=True)
+        await st._stop_panel()
+    asyncio.run(t())
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/command", {"verb": "open", "by": "KJ5HST"}),                                       # no request id
+    ("/api/command", {"req_id": "x", "verb": "open", "by": "KJ5HST"}),                        # too short
+    ("/api/command", {"req_id": rid(1), "verb": "rollcall", "by": "KJ5HST"}),                 # not offered
+    ("/api/command", {"req_id": rid(1), "verb": "open", "by": ""}),                           # nobody
+    ("/api/command", {"req_id": rid(1), "verb": "open", "minutes": "40", "by": "KJ5HST"}),     # text minutes
+    ("/api/command", {"req_id": rid(1), "verb": "open", "minutes": 0, "by": "KJ5HST"}),
+    ("/api/command", {"req_id": rid(1), "verb": "open", "minutes": True, "by": "KJ5HST"}),
+    ("/api/command", {"req_id": rid(1), "verb": "extend", "by": "KJ5HST"}),                   # extend by how much?
+    ("/api/command", {"req_id": rid(1), "verb": "close", "minutes": 10, "by": "KJ5HST"}),
+    ("/api/say", {"req_id": rid(1), "text": 42, "by": "KJ5HST"}),
+    ("/api/say", {"req_id": rid(1), "text": "x" * 501, "by": "KJ5HST"}),
+    ("/api/say", ["not", "an", "object"]),
+])
+def test_a_request_the_station_cannot_read_is_400_and_never_reaches_the_engine(tmp_path, path, body):
+    async def t():
+        st = make(tmp_path, Clock())
+        with_panel(st)
+        tasks = await st.start()
+        await until(lambda: st.queue.empty())
+        got = (await post(st.panel.port, path, body))[0]
+        await finish(st, tasks)
+        return got
+    assert asyncio.run(t()) == 400
+
+
+def test_a_device_on_the_wifi_that_has_not_signed_in_cannot_press_anything(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        write_secret(tmp_path, Secret.new(PIN, 0))
+        lan_panel(st, Remote)
+        tasks = await st.start()
+        got = [(await post(st.panel.port, path, {"req_id": rid(1), "verb": "open", "text": "hi", "by": "KJ5HST"}))[0]
+               for path in ("/api/command", "/api/say")]
+        await finish(st, tasks)
+        return got
+    assert asyncio.run(t()) == [401, 401]
