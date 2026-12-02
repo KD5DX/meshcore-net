@@ -9,6 +9,13 @@ it runs on, and (with ``listen = "lan"``) for phones and computers on the home W
                        on every answer, a 304 too, so the page counts down by itself.
     POST /api/login    ``{"pin": ...}``: 204 and the session cookie; 401 wrong PIN; 429 locked
                        out (``Retry-After``); 409 no PIN set
+    POST /api/command  ``{req_id, verb, minutes?, by}``: ``{reply, accepted}`` from the engine;
+                       400 malformed; 503 the station is still starting; 504 no answer in 5 s
+    POST /api/say      ``{req_id, text, by}``: the same
+
+The engine decides every button and every Say, as it decides the console's (engine.py
+``_panel``, ``_panel_say``): it checks who pressed against the net control list, runs each
+``req_id`` once, and answers here, never on the air.
 
 It runs in the station's own process and event loop, because only one program can hold the
 node, and it must never cost the net anything:
@@ -49,6 +56,7 @@ import ipaddress
 import json
 import logging
 import math
+import re
 import socket
 import time
 from collections.abc import Callable
@@ -58,6 +66,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
+from .engine import MAX_MINUTES, PanelCommand, PanelSay
 from .localconfig import PanelSettings
 from .panelauth import COOKIE, SECRET_FILE, SESSION_S, Lockout, SecretFile
 from .panelstate import PanelState
@@ -72,6 +81,12 @@ BIND = {"local": "127.0.0.1", "lan": None}  # None: every address this computer 
 LOCAL_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 OPEN_PATHS = ("/static/", "/api/login")  # what another device may ask for before it signs in
 SHUTDOWN_S = 1.0  # aiohttp 3.9 moved this onto the runner; MeshCoreNet needs >=3.9
+REQ_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+VERBS = {"open": "OPEN", "exercise": "EXERCISE", "emergency": "EMERGENCY", "extend": "EXTEND", "close": "CLOSE",
+         "stop": "STOP", "status": "STATUS"}
+MINUTES_OPTIONAL = ("open", "exercise", "emergency")
+NO_ANSWER = ("The station has not answered yet. It may still do it: check the band at the top before pressing "
+             "again.")
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -118,7 +133,7 @@ def same_origin(origin: str | None, host: str | None) -> bool:
 class Panel:
     def __init__(self, station: Station, settings: PanelSettings, *, state: PanelState | None = None,
                  secret: SecretFile | None = None, wall: Callable[[], float] = time.time,
-                 lockout: Lockout | None = None, hostname: str | None = None):
+                 lockout: Lockout | None = None, hostname: str | None = None, answer_s: float | None = None):
         self.station = station
         self.settings = settings
         self.state = state or PanelState(station)
@@ -130,6 +145,7 @@ class Panel:
         self.port: int | None = None
         self._runner: web.AppRunner | None = None
         self._signing_in = asyncio.Lock()
+        self.answer_s = answer_s  # None: the runner's own wait (5 s)
 
     # ---- the station's hooks (each one guarded by the station) -------------------------------
 
@@ -172,6 +188,8 @@ class Panel:
         app.router.add_get("/", self._index)
         app.router.add_get("/api/state", self._state)
         app.router.add_post("/api/login", self._login)
+        app.router.add_post("/api/command", self._command)
+        app.router.add_post("/api/say", self._say)
         app.router.add_static("/static/", STATIC)
         return app
 
@@ -263,6 +281,50 @@ class Panel:
                             samesite="Strict")
         return response
 
+    async def _command(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        if body is None:
+            return _bad("a JSON object")
+        req_id, verb, by, minutes = body.get("req_id"), body.get("verb"), body.get("by"), body.get("minutes")
+        if not _req_id(req_id) or not _callsign(by) or verb not in VERBS:
+            return _bad("req_id, a verb the panel offers, and by")
+        if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= MAX_MINUTES):
+            return _bad(f"minutes from 1 to {MAX_MINUTES}")
+        if verb == "extend" and minutes is None:
+            return _bad("minutes, to extend")
+        if minutes is not None and verb not in (*MINUTES_OPTIONAL, "extend"):
+            return _bad(f"no minutes, to {verb}")
+        text = f"NET {VERBS[verb]}" + (f" {minutes}" if minutes is not None else "")
+        return await self._ask(PanelCommand(req_id, text, by))
+
+    async def _say(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        if body is None:
+            return _bad("a JSON object")
+        req_id, text, by = body.get("req_id"), body.get("text"), body.get("by")
+        if not _req_id(req_id) or not _callsign(by) or not isinstance(text, str) or len(text) > 500:
+            return _bad("req_id, text (at most 500 characters) and by")
+        return await self._ask(PanelSay(req_id, text, by))
+
+    async def _ask(self, inp: PanelCommand | PanelSay) -> web.Response:
+        if self.station.engine is None:
+            return web.json_response({"error": "starting", "accepted": False,
+                                      "reply": "The station is still starting: it is waiting for the website's "
+                                               "settings."}, status=503)
+        kwargs = {} if self.answer_s is None else {"timeout": self.answer_s}
+        answer = await self.station.ask_panel(inp, **kwargs)
+        if answer is None:
+            return web.json_response({"error": "no-answer", "accepted": False, "reply": NO_ANSWER}, status=504)
+        return web.json_response({"reply": answer.reply, "accepted": answer.accepted})
+
+    @staticmethod
+    async def _json(request: web.Request) -> dict | None:
+        try:
+            body = await request.json()
+        except ValueError:
+            return None
+        return body if isinstance(body, dict) else None
+
     async def _state(self, request: web.Request) -> web.Response:
         now = self.station.now_ms()
         body = json.dumps(self.state.snapshot(now), separators=(",", ":"), ensure_ascii=False)
@@ -271,3 +333,16 @@ class Panel:
         if etag in (t.strip() for t in request.headers.get("If-None-Match", "").split(",")):
             return web.Response(status=304, headers=headers)
         return web.Response(text=body, content_type="application/json", headers=headers)
+
+
+def _bad(what: str) -> web.Response:
+    return web.json_response({"error": "bad-request", "accepted": False, "reply": f"The panel sent a request "
+                              f"the station cannot read (it needs {what})."}, status=400)
+
+
+def _req_id(value: Any) -> bool:
+    return isinstance(value, str) and REQ_ID.fullmatch(value) is not None
+
+
+def _callsign(value: Any) -> bool:
+    return isinstance(value, str) and 1 <= len(value.strip()) <= 20

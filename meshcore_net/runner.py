@@ -53,7 +53,8 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .engine import ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, Reply, Send, Sent, Silence, Tick
+from .engine import (ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, PanelAnswer, PanelCommand, PanelSay,
+                     Reply, Send, Sent, Silence, Tick)
 from .hostsleep import SleepRecord, SleepWatch, span
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
@@ -77,6 +78,7 @@ FIRST_CONFIG_RETRY_S = 30
 RESTART_MIN_S = 1.0  # a loop that failed waits this long before it runs again, doubling each time
 RESTART_MAX_S = 60.0  # ... up to this, and back to the minimum after a run this long without failing
 PANEL_LOG_EVERY_S = 60.0  # a panel hook that keeps failing is reported at most this often
+PANEL_ANSWER_S = 5.0  # how long a button on the panel waits for the engine's answer
 
 
 def console_commands(body: Any) -> list[ConsoleCommand]:
@@ -243,6 +245,7 @@ class Station:
             self.panel = Panel(self, cfg.panel)
         self._panel_failures = 0
         self._panel_reported = -1e9
+        self._panel_waiting: dict[str, asyncio.Future] = {}  # request id -> the page waiting for its answer
         self.queue: asyncio.Queue = asyncio.Queue()
         self.engine: Engine | None = None
         self.started = clock()
@@ -306,6 +309,8 @@ class Station:
                 self.tx.put(a)
             elif isinstance(a, Silence):
                 self.tx.silence()
+            elif isinstance(a, PanelAnswer):
+                self._panel_answered(a)
             elif isinstance(a, Log):
                 getattr(log, a.level, log.info)(a.message)
             if isinstance(a, Emit) and a.type in ("net.opened", "net.closed"):
@@ -313,6 +318,27 @@ class Station:
         # Only now, with every send already handed to the transmitter, and guarded: the panel
         # looks at what happened and can never stop it from happening.
         self._panel_hook("observe", lambda panel: panel.observe(inp, actions, at))
+
+    def _panel_answered(self, answer: PanelAnswer) -> None:
+        waiting = self._panel_waiting.pop(answer.req_id, None)
+        if waiting is not None and not waiting.done():
+            waiting.set_result(answer)
+
+    async def ask_panel(self, inp: PanelCommand | PanelSay, timeout: float = PANEL_ANSWER_S) -> PanelAnswer | None:
+        """Put a panel request in the queue, as every input goes, and wait for the engine's
+        answer. None when none came in ``timeout``: the request may still run, and since the
+        engine runs each request id once, asking again with the same id gets its answer."""
+        waiting = self._panel_waiting.get(inp.req_id)
+        if waiting is None or waiting.done():
+            waiting = asyncio.get_running_loop().create_future()
+            self._panel_waiting[inp.req_id] = waiting
+            self.put(inp)
+        try:
+            return await asyncio.wait_for(asyncio.shield(waiting), timeout)
+        except asyncio.TimeoutError:
+            if self._panel_waiting.get(inp.req_id) is waiting:
+                del self._panel_waiting[inp.req_id]
+            return None
 
     def _send_outcome(self, action: Send | Reply, result: str) -> None:
         self._panel_hook("outcome", lambda panel: panel.outcome(action, result))
