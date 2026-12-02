@@ -19,5 +19,5 @@ token_env = ""   # the token method instead: the environment variable holding th
 
 [panel]
 enabled = false   # the station's own page, on this computer's screen: http://127.0.0.1:8765/
-listen = "local"   # local: this computer only
+listen = "local"   # local: this computer only; lan: the home Wi-Fi too, with a PIN (meshcorenet panel-pin)
 port = 8765

@@ -85,7 +85,8 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet install-service` | Runs the station at boot (Linux, systemd) |
 | `meshcorenet update` | Upgrades MeshCoreNet from where it came from (GitHub, or its git checkout) and restarts the service |
 | `meshcorenet simulate` | Runs a net with no radio and no website, and prints what would happen |
-| `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept |
+| `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept. `--lan` opens it to the Wi-Fi too, with a PIN made up and printed |
+| `meshcorenet panel-pin` | Sets the PIN that phones and computers on the home Wi-Fi sign in to the panel with. A new PIN signs every device out |
 
 `mcnet` is the same command, shorter.
 
@@ -97,6 +98,13 @@ check-ins with their paths, everything said on the channel, and the radio, the w
 the outbox. It works with the internet down. For now it only shows; it answers only to that
 computer, and it is off unless turned on. A panel that cannot start is logged, and the
 station runs without it.
+
+With `listen = "lan"` it also answers phones and computers on the home Wi-Fi, at
+`http://<hostname>.local:8765/`. Each signs in once with the PIN set by
+`meshcorenet panel-pin` and stays signed in for 90 days; five wrong PINs lock a device out for
+five minutes. The station's own screen never asks for the PIN. Until a PIN is set, other
+devices are shown only how to set one. Don't forward the port: the panel is for the home
+network.
 
 ## How it is built
 
@@ -121,6 +129,7 @@ meshcore_net/
   sim.py         a pretend mesh, for meshcorenet simulate
   panelstate.py  what the station's panel shows, built from the running station
   panel.py       the panel's web server, inside the station
+  panelauth.py   the panel's PIN, its sign-in cookie, and the lockout
   panel_static/  the panel's page, stylesheet and script
   demo.py        meshcorenet panel-demo: the panel over a pretend net
 ```
