@@ -110,9 +110,9 @@ def _scrypt(pin: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     return hashlib.scrypt(pin.encode(), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=64 * 1024 * 1024)
 
 
-def write_secret(home: Path, secret: Secret) -> Path:
-    """Write ``panel.secret`` readable by its owner only, replacing any old one whole."""
-    path = Path(home) / SECRET_FILE
+def write_secret(home: Path, secret: Secret, name: str = SECRET_FILE) -> Path:
+    """Write ``panel.secret`` (or ``name``) readable by its owner only, replacing any old one whole."""
+    path = Path(home) / name
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:

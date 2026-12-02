@@ -129,10 +129,15 @@ class Heard:
 
 @dataclass(frozen=True)
 class DirectMessage:
-    """A direct message to the station. Not a command (contract 1.3): the sender is pointed
-    to the channel."""
+    """A direct message to the station. With a website from contract 1.8, a coordinator's or
+    net control's ``!net`` command for an ARES net; otherwise the sender is pointed to the
+    channel (contract 1.3). The passcode in it was checked and masked before it got here
+    (``aresgate``)."""
     key: str  # the sender's 6-byte public-key prefix, 12 hex
     text: str
+    at: int | None = None  # when the sender's radio says it sent it (epoch ms)
+    passcode: str | None = None  # the gate's verdict: ok, wrong, locked, unset, error; None if none was given
+    wait_s: int = 0  # with "locked": how long that node must wait
 
 
 @dataclass(frozen=True)
