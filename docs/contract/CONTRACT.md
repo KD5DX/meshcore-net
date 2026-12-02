@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.5
+# MeshCoreNet station API: contract v1.6
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -128,6 +128,7 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   "live_url": "mcarc.org/nets/mesh",
   "operators": ["KD5DX", "N0CALL"],
   "emergency_operators": ["N0CALL"],
+  "ares": false,
   "hidden_stations": [],
   "publish_messages": false,
   "publish_all": ["drill", "emergency"],
@@ -160,7 +161,17 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   empty: rather than send an empty list, the site answers 503. The station refuses such a
   command from anyone else with *"Emergency nets are limited to the club's emergency net
   control list."* A config without the field (from a site older than 1.1) leaves emergency
-  nets to every operator, as before.
+  nets to every operator, as before. With `ares: false` (1.6) a 1.6 station does not use the
+  list, but the site still sends it: a station from before 1.6 ignores `ares` and goes by
+  this list.
+- `ares` (1.6): whether the club runs ARES nets, that is EmCom exercises (kind `drill`) and
+  emergency nets. With `false` the station refuses `!net exercise`, `!net drill` and
+  `!net emergency` from the channel, the console and its panel, with *"ARES nets are turned
+  off for this station."*: a `command` event with `reason: "ares-off"`, or for the console a
+  `console.command` with `accepted: false` and that `reply`. Its `!net help` names only the
+  other verbs. A net of those kinds that is already open runs to its end. mcarc.org sends
+  `false`: "open nets only". A config without the field (from a site older than 1.6) means
+  `true`, as before.
 - `publish_messages`: whether everything said on the net channel during a net is sent as
   `net.message` (`comment`), or only check-ins and the station's own messages.
 - `publish_all` (1.4): the net kinds whose every channel message is sent, whatever
@@ -217,9 +228,9 @@ At most **100 events** and **256 KB**. Each event is
 | `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
 | `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
-| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex; only before 1.3, when commands came by direct message: the sender's key), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; then `accepted` means it did what was asked, as in `console.command`) |
+| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex; only before 1.3, when commands came by direct message: the sender's key), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`, from 1.6 `ares-off`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; then `accepted` means it did what was asked, as in `console.command`) |
 | `operator.pinned` | Before 1.3 only (a station from 1.3 never sends it; a site still accepts it): `call`, `key_fp` (hex) |
-| `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, a net already open or no net open, and `reply` says why) |
+| `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, ARES nets turned off (1.6), a net already open or no net open, and `reply` says why) |
 
 A `net.changed` for a net the site has no row for changes no row. Send `net.opened` first.
 The outbox's order does that.
@@ -281,8 +292,9 @@ station then asks only every 5 minutes.
   member's `!net` command on the channel.
 - `by` is the officer's callsign. The website has already checked who sent the command
   (a person who may edit the club's website, using a callsign on the config's
-  `operators`, and for an emergency net one on `emergency_operators`), so the station
-  does not check `operators` again. It does check `emergency_operators` (1.1), because
+  `operators`, and for an emergency net one on `emergency_operators`; with `ares: false`
+  it queues no exercise or emergency command), so the station does not check `operators`
+  again. It does check `emergency_operators` (1.1), because
   its own net is the one that counts: what the website last heard may be seconds old.
   The net's `opened_by` is `by`.
 - The list holds the station's commands that have no result yet and have not expired,
@@ -354,6 +366,13 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.6** (December 2026), all within schema 1:
+- `GET /config` gains `ares`. With `false` the station refuses exercises and emergency nets
+  (`reason: "ares-off"`), and a net of those kinds already open runs to its end. A station
+  from before 1.6 ignores the field and keeps going by `emergency_operators`, which the site
+  therefore still sends. A 1.6 station given a config from an older site allows ARES nets
+  as before.
 
 **1.5** (December 2026), all within schema 1:
 - `command` gains `via?`: `"panel"` for a command pressed on the station's own panel (its
