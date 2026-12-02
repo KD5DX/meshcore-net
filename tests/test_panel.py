@@ -53,8 +53,7 @@ def test_setup_run_again_keeps_a_hand_edited_panel(tmp_path):
 
 
 @pytest.mark.parametrize("raw, words", [
-    ({"enabled": True, "listen": "lan"}, "needs a PIN"),
-    ({"enabled": True, "listen": "everywhere"}, "is not \"local\""),
+    ({"enabled": True, "listen": "everywhere"}, "is not \"local\" or \"lan\""),
     ({"enabled": True, "port": 80}, "port = 80"),
     ({"enabled": True, "port": "8765"}, "port = '8765'"),
     ({"enabled": "yes"}, "not true or false"),
@@ -65,13 +64,13 @@ def test_a_panel_it_cannot_use_is_off_and_says_why(raw, words):
     assert not panel.on and words in panel.problem
 
 
-def test_a_lan_panel_stays_asked_for_so_setup_does_not_quietly_drop_it(tmp_path):
+def test_setup_keeps_a_lan_panel(tmp_path):
     setup(tmp_path)
     edit(tmp_path, "enabled = false", "enabled = true")
     edit(tmp_path, 'listen = "local"', 'listen = "lan"')
     assert cli.main(["--home", str(tmp_path), "setup"]) == 0
     panel = LocalConfig.load(tmp_path).panel
-    assert panel.enabled and panel.listen == "lan" and not panel.on
+    assert panel.on and panel.listen == "lan"
 
 
 # ---- the model, and its hooks into the station ----------------------------------------------
@@ -483,13 +482,13 @@ def test_the_panel_is_off_unless_config_toml_turns_it_on(tmp_path, caplog):
     asyncio.run(st._start_panel())
     lan = _LocalConfig(home=tmp_path, station="kd5dx-test", site="http://localhost:4321",
                        radio=RadioSettings(transport="ble"), key_file=tmp_path / "station.key",
-                       panel=PanelSettings.parse({"enabled": True, "listen": "lan"}))
+                       panel=PanelSettings.parse({"enabled": True, "listen": "everywhere"}))
     from meshcore_net.runner import Station
     st = Station(lan, store=Store(tmp_path / "x.db"), site=FakeSite(), radio=FakeRadio())
     assert st.panel is None
     with caplog.at_level(logging.WARNING, logger="meshcorenet"):
         asyncio.run(st._start_panel())
-    assert "the panel is off: listen = \"lan\" needs a PIN" in caplog.text
+    assert "the panel is off: listen = 'everywhere' is not" in caplog.text
 
 
 # ---- panel-demo ------------------------------------------------------------------------------
@@ -538,3 +537,52 @@ def test_panel_demo_plays_a_scenario_and_the_panel_shows_what_the_simulator_says
 
 def test_panel_demo_refuses_the_stations_own_port():
     assert cli.main(["panel-demo", "--port", str(PANEL_PORT)]) == 2
+
+
+# ---- panel-pin -------------------------------------------------------------------------------
+
+import io  # noqa: E402
+import stat  # noqa: E402
+
+from meshcore_net.panelauth import SECRET_FILE, SecretFile  # noqa: E402
+
+
+class Typed:
+    """What a person types at getpass's prompts."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def __call__(self, prompt=""):
+        return self.answers.pop(0)
+
+
+def test_panel_pin_keeps_the_pin_as_a_hash_for_the_owner_only(tmp_path, monkeypatch, capsys):
+    setup(tmp_path)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", Typed("4821", "4821"))
+    assert cli.main(["--home", str(tmp_path), "panel-pin"]) == 0
+    path = tmp_path / SECRET_FILE
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and "4821" not in path.read_text()
+    assert SecretFile(path).get().matches("4821")
+    out = capsys.readouterr().out
+    assert "signed out" in out and 'listen = "lan"' in out  # this station's panel is off: say how
+
+
+def test_panel_pin_changes_nothing_when_the_two_differ_or_the_pin_is_too_short(tmp_path, monkeypatch, capsys):
+    setup(tmp_path)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", Typed("4821", "4812"))
+    with pytest.raises(SystemExit, match="differ"):
+        cli.main(["--home", str(tmp_path), "panel-pin"])
+    monkeypatch.setattr("getpass.getpass", Typed("482", "482"))
+    assert cli.main(["--home", str(tmp_path), "panel-pin"]) == 2
+    assert "4 to 64" in capsys.readouterr().err
+    assert not (tmp_path / SECRET_FILE).exists()
+
+
+def test_panel_pin_reads_a_piped_pin(tmp_path, monkeypatch):
+    setup(tmp_path)
+    monkeypatch.setattr("sys.stdin", io.StringIO("90210\n"))
+    assert cli.main(["--home", str(tmp_path), "panel-pin"]) == 0
+    assert SecretFile(tmp_path / SECRET_FILE).get().matches("90210")
