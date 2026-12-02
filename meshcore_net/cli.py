@@ -11,6 +11,7 @@
     meshcorenet simulate         run a net with no radio and no website
     meshcorenet panel-demo       the station's panel, showing a pretend net
     meshcorenet panel-pin        set the PIN other devices sign in to the station's panel with
+    meshcorenet ares-passcode    set the passcode the Emergency Coordinator activates ARES nets with
     meshcorenet install-panel    open the station's panel on this computer's screen at login
 
 Everything lives in one folder: ``~/.config/meshcorenet`` unless ``--home`` or
@@ -709,14 +710,33 @@ def simulate(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
-def read_pin() -> str:
-    """The new PIN, typed twice without an echo; or, from a pipe, the first line."""
+def read_pin(what: str = "panel PIN", rule: str = "4 or more characters") -> str:
+    """The new PIN (or passcode), typed twice without an echo; or, from a pipe, the first line."""
     if not sys.stdin.isatty():
         return sys.stdin.readline().rstrip("\n")
-    pin = getpass.getpass("New panel PIN (4 or more characters): ")
-    if getpass.getpass("The same PIN again: ") != pin:
-        raise SystemExit("meshcorenet: the two PINs differ; nothing was changed")
+    pin = getpass.getpass(f"New {what} ({rule}): ")
+    if getpass.getpass("The same again: ") != pin:
+        raise SystemExit(f"meshcorenet: the two {what}s differ; nothing was changed")
     return pin
+
+
+def ares_passcode(args: argparse.Namespace) -> int:
+    from .aresgate import ARES_SECRET_FILE, PASSCODE_MAX, PASSCODE_MIN, check_passcode
+    from .panelauth import PinError, Secret, write_secret
+
+    cfg = load_config(args)
+    try:
+        passcode = check_passcode(read_pin("ARES passcode", f"{PASSCODE_MIN} to {PASSCODE_MAX} characters, one word"))
+        path = write_secret(cfg.home, Secret.new(passcode, int(time.time() * 1000)), ARES_SECRET_FILE)
+    except PinError as e:
+        print(f"meshcorenet: {e}; nothing was changed", file=sys.stderr)
+        return 2
+    print(f"Saved ({path}, readable by you only). The station uses it at once, with no restart.\n"
+          "Give it to the club's Emergency Coordinator only. They activate an ARES net by direct message to "
+          "this station's node:\n  !net activate <passcode> emergency <net control callsign> [minutes] [purpose]\n"
+          "ARES nets must also be on in the website's Mesh Net Settings, and the coordinator's callsign in its "
+          "list, in the name of the node they send from.")
+    return 0
 
 
 def panel_pin(args: argparse.Namespace) -> int:
@@ -828,6 +848,8 @@ def main(argv: list[str] | None = None) -> int:
 
     command("panel-pin", help="set the PIN other devices on the home Wi-Fi sign in to the station's panel with"
             ).set_defaults(func=panel_pin)
+    command("ares-passcode", help="set the passcode the Emergency Coordinator activates ARES nets with"
+            ).set_defaults(func=ares_passcode)
     p = command("install-panel", help="open the station's panel on this computer's screen at login (Linux desktop)")
     p.add_argument("--print", action="store_true", help="only print what it would write")
     p.add_argument("--remove", action="store_true", help="take it away again")
