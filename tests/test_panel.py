@@ -551,6 +551,8 @@ def test_panel_demo_refuses_the_stations_own_port():
 # ---- panel-pin -------------------------------------------------------------------------------
 
 import io  # noqa: E402
+import time  # noqa: E402
+from unittest import mock  # noqa: E402
 import stat  # noqa: E402
 
 from meshcore_net.panelauth import SECRET_FILE, SecretFile  # noqa: E402
@@ -614,7 +616,7 @@ class Remote(Panel):
 
 
 def lan_panel(st, cls=Panel) -> Panel:
-    st.panel = cls(st, PanelSettings(enabled=True, listen="lan", port=0), hostname="pi-shack")
+    st.panel = cls(st, PanelSettings(enabled=True, listen="lan", port=0), hostname="pi-shack.lan")
     return st.panel
 
 
@@ -751,6 +753,7 @@ def test_a_post_must_be_json_from_the_panels_own_page(tmp_path, change, status):
 
 @pytest.mark.parametrize("host, allowed", [
     ("192.168.86.41", True), ("pi-shack", True), ("pi-shack.local", True), ("[fd00::41]", True),
+    ("pi-shack.lan", True), ("pi-shack.lan.local", False),
     ("localhost", True), ("mcarc.org", False), ("evil.example", False), ("pi-shack.evil.example", False),
 ])
 def test_on_the_wifi_the_host_must_name_the_station(tmp_path, host, allowed):
@@ -798,6 +801,12 @@ def test_panel_demo_on_the_wifi_makes_up_a_pin_and_says_how_to_change_it(capsys)
         assert st.panel.settings.listen == "lan" and st.panel.secret.get().matches(pin)
         assert f"meshcorenet --home {st.cfg.home} panel-pin" in out
         assert (await get(st.panel.port, "/api/state"))[0] == 200  # this computer needs no PIN
+        cookie = st.panel.secret.get().cookie(time.time())
+        assert st.panel.secret.get().signed_in(cookie, time.time())
+        # The command it prints works, and signs that device out:
+        with mock.patch("sys.stdin", io.StringIO("462839\n")):
+            assert cli.main(["--home", str(st.cfg.home), "panel-pin"]) == 0
+        assert st.panel.secret.get().matches("462839") and not st.panel.secret.get().signed_in(cookie, time.time())
         demo.cancel()
         await asyncio.gather(demo, return_exceptions=True)
         assert not st.cfg.home.exists()

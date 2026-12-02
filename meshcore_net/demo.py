@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .localconfig import LocalConfig, PanelSettings
+from .localconfig import CONFIG_FILE, LocalConfig, PanelSettings, render
 from .panelauth import Secret, write_secret
 from .radio import RadioSettings, RadioStatus
 from .runner import Station
@@ -168,8 +168,11 @@ async def run_demo(name: str, *, port: int = DEMO_PORT, speed: float = DEFAULT_S
               f"A pretend net ({name}), {speed:g} times real time. Nothing goes on the air or to the website, "
               "and nothing is kept. Ctrl-C stops.", flush=True)
         if lan:
+            # A config.toml of its own, so that `meshcorenet --home <this folder> panel-pin` works here.
+            (Path(tmp) / CONFIG_FILE).write_text(render(DEFAULT_STATION, "http://localhost", station.cfg.radio, "",
+                                                        station.cfg.panel), encoding="utf-8")
             here = lan_address()
-            print(f"On the Wi-Fi: http://{station.panel.hostname}.local:{station.panel.port}/"
+            print(f"On the Wi-Fi: http://{station.panel.short_name}.local:{station.panel.port}/"
                   + (f" or http://{here}:{station.panel.port}/" if here else "")
                   + f"  PIN {pin}\nA new PIN (signs every device out): meshcorenet --home {tmp} panel-pin",
                   flush=True)

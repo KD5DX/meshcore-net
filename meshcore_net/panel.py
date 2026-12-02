@@ -126,6 +126,7 @@ class Panel:
         self.wall = wall  # real time, for cookies (the demo's station clock runs fast)
         self.lockout = lockout or Lockout()
         self.hostname = (hostname or socket.gethostname()).lower().rstrip(".")
+        self.short_name = self.hostname.split(".")[0]  # "mac.lan" answers mDNS as "mac.local"
         self.port: int | None = None
         self._runner: web.AppRunner | None = None
         self._signing_in = asyncio.Lock()
@@ -152,7 +153,7 @@ class Panel:
             return True
         if self.settings.listen != "lan":
             return False
-        return is_ip(name) or name in (self.hostname, f"{self.hostname}.local")
+        return is_ip(name) or name in (self.hostname, self.short_name, f"{self.short_name}.local")
 
     def trusted(self, request: web.Request) -> bool:
         """The station's own computer: no PIN."""
@@ -190,7 +191,7 @@ class Panel:
         # port; with port 0 (tests) each gets its own, and 127.0.0.1 reaches the IPv4 one.
         ipv4 = [a[1] for a in runner.addresses if len(a) == 2]
         self.port = ipv4[0] if ipv4 else runner.addresses[0][1]
-        where = f" and on the home Wi-Fi (http://{self.hostname}.local:{self.port}/)" \
+        where = f" and on the home Wi-Fi (http://{self.short_name}.local:{self.port}/)" \
             if self.settings.listen == "lan" else ""
         log.info("the panel is at %s%s", self.url, where)
 
