@@ -75,6 +75,10 @@ class NetConfig:
     # publish_messages says (contract 1.4; mcarc.org sends drill and emergency). Empty from a
     # website older than 1.4: publish_messages decides for every net, as before.
     publish_all: tuple[str, ...] = ()
+    # Whether the club runs ARES nets: EmCom exercises (the drill kind) and emergency nets
+    # (contract 1.6). False: the station refuses to open them. True from a website older than
+    # 1.6, which sends no such field: those nets are allowed, as they were before.
+    ares: bool = True
 
     @property
     def node_name(self) -> str:
@@ -134,6 +138,7 @@ class NetConfig:
             generated_at=r.get("generated_at", int),
             station=r.get("station", str) if "station" in r.obj else None,
             publish_all=_publish_all(r),
+            ares=r.get("ares", bool) if "ares" in r.obj else True,
         )
 
 
