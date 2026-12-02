@@ -29,15 +29,18 @@
 
   // ---- time --------------------------------------------------------------------------------
 
+  // The club's way of writing times ("7:30 PM", "Mon, Dec 7"), as the station's own messages do,
+  // whatever language the browser is set to (the Pi's is en-GB).
+  const LOCALE = "en-US";
   const formats = new Map();
   function fmt(ms, options) {
     const tz = state && state.station.timezone ? state.station.timezone : undefined;
     const key = JSON.stringify([tz, options]);
     if (!formats.has(key)) {
       try {
-        formats.set(key, new Intl.DateTimeFormat(undefined, { ...options, timeZone: tz }));
+        formats.set(key, new Intl.DateTimeFormat(LOCALE, { ...options, timeZone: tz }));
       } catch (e) {
-        formats.set(key, new Intl.DateTimeFormat(undefined, options));
+        formats.set(key, new Intl.DateTimeFormat(LOCALE, options));
       }
     }
     return formats.get(key).format(new Date(ms));
@@ -374,6 +377,9 @@
         answeredAt = Date.now();
         lastError = "";
         render();
+      } else if (r.status === 401) {
+        location.reload(); // signed out (a new PIN, or 90 days): the station shows the sign-in page
+        return;
       } else if (r.status === 304) {
         answeredAt = Date.now();
         lastError = "";
