@@ -314,3 +314,41 @@ main { overflow-y: auto; overscroll-behavior: contain; }
   .route { grid-column: 1 / -1; }
   .line { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---- signing in (devices other than the station's own computer) ------------------------- */
+
+.signin {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 22rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+}
+.signin label { font-weight: 600; color: var(--muted); }
+.signin input {
+  min-height: 3rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ring);
+  border-radius: 0.5rem;
+  background: var(--navy);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-xl);
+  letter-spacing: 0.2em;
+}
+.signin button {
+  min-height: 3rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: var(--amber);
+  color: #1b1305;
+  font-size: var(--text-l);
+  font-weight: 700;
+  cursor: pointer;
+}
+.signin button:disabled { opacity: 0.6; }
+.signin-message { min-height: 1.4em; color: var(--lamp-bad); font-weight: 600; }
+.signin-note { color: var(--muted); font-size: var(--text-m); }
+
+.notice { display: grid; gap: 0.75rem; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+.notice code { font-family: inherit; font-size: var(--text-xl); font-weight: 700; color: var(--amber); }
