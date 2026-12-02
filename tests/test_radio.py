@@ -96,7 +96,7 @@ def test_a_direct_message():
     frame = b"\x10" + b"\x18\0\0" + bytes.fromhex("a1b2c3d4e5f6") + b"\xff" + b"\x00" + TS.to_bytes(4, "little") \
         + b"NET DRILL 10"
     (e,) = read(frame)
-    assert direct_message(e.payload) == DirectMessage("a1b2c3d4e5f6", "NET DRILL 10")
+    assert direct_message(e.payload) == DirectMessage("a1b2c3d4e5f6", "NET DRILL 10", at=TS * 1000)
     signed = b"\x10" + b"\x18\0\0" + bytes.fromhex("a1b2c3d4e5f6") + b"\xff" + b"\x02" + TS.to_bytes(4, "little") \
         + b"\0\0\0\0NET STOP"
     (e,) = read(signed)

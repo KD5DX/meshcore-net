@@ -99,7 +99,9 @@ def direct_message(p: dict) -> DirectMessage | None:
     1.3): the engine points its sender to the channel."""
     if p.get("txt_type", PLAIN_TEXT) != PLAIN_TEXT or not p.get("pubkey_prefix"):
         return None
-    return DirectMessage(key=p["pubkey_prefix"].lower(), text=(p.get("text") or "").rstrip("\x00").strip())
+    ts = p.get("sender_timestamp")
+    return DirectMessage(key=p["pubkey_prefix"].lower(), text=(p.get("text") or "").rstrip("\x00").strip(),
+                         at=int(ts) * 1000 if isinstance(ts, int) and not isinstance(ts, bool) else None)
 
 
 def _advert(key: str | None, name: str | None, kind: int | None, lat, lon, ts_s) -> Advert | None:
