@@ -72,6 +72,10 @@ DM_POINTER_COOLDOWN = 10 * MINUTE  # a direct message's sender is pointed to the
 CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP")  # these take a member's callsign
 HELP = ("Cmds: !net open|exercise|emergency [min], extend min, close, stop, status, rollcall, help. "
         "Check in: !net qni CALL NAME CITY")
+# The same with ARES nets turned off on the website (contract 1.6): only the verbs that work.
+HELP_NO_ARES = ("Cmds: !net open [min], extend min, close, stop, status, rollcall, help. "
+                "Check in: !net qni CALL NAME CITY")
+ARES_VERBS = ("DRILL", "EMERGENCY")  # the verbs that open an ARES net: an EmCom exercise, an emergency net
 # While an emergency net (or an EmCom exercise, the drill kind) is open, help and status say so
 # first, to everyone: the net runs under emergency protocols, and whoever needs help says what,
 # where and how many. The console still has the commands.
@@ -87,9 +91,12 @@ VISITOR_HELP = "This is {bot}, the club's net station. During a net, check in wi
 DM_POINTER = "Commands go on the {channel} channel now: send !net help there."
 NOT_EMERGENCY_CONTROL = "not-emergency-control"  # a ``command`` event's reason (contract 1.1)
 EMERGENCY_ONLY = "Emergency nets are limited to the club's emergency net control list."
+ARES_OFF = "ares-off"  # a ``command`` event's reason (contract 1.6)
+ARES_OFF_TEXT = "ARES nets are turned off for this station."
 REFUSED = {
     NOT_AN_OPERATOR: "Not authorized: your node name must include a member's callsign.",
     NOT_EMERGENCY_CONTROL: EMERGENCY_ONLY,
+    ARES_OFF: ARES_OFF_TEXT,
 }
 
 
@@ -613,6 +620,8 @@ class Engine:
         if verb in CONTROL:
             if call is None:
                 reason = NOT_AN_OPERATOR
+            elif self._ares_refused(verb):
+                reason = ARES_OFF
             elif self._emergency_refused(verb, call):
                 reason = NOT_EMERGENCY_CONTROL
         out: list[Action] = [Emit("command", now, {"from_call": who[:20], "text": body[:500],
@@ -731,7 +740,11 @@ class Engine:
             return EMERGENCY_HELP
         if kind == "drill":
             return EXERCISE_HELP
-        return HELP if call else VISITOR_HELP
+        return self._commands_help() if call else VISITOR_HELP
+
+    def _commands_help(self) -> str:
+        """The member's list of commands: without the ARES verbs when ARES nets are off."""
+        return HELP if self.config.ares else HELP_NO_ARES
 
     def _status(self, now: int, *, visible: bool = False) -> str:
         """``status``'s answer. On the channel (``visible``) the hidden stations are not counted,
@@ -756,7 +769,9 @@ class Engine:
         by = cmd.by.strip().upper()[:20] or "CONSOLE"
         verb, arg = parse_command(cmd.text)
         if verb is None:
-            actions, replies, done = [], [f"Not a command: {cmd.text[:60]!r}. {HELP}"], False
+            actions, replies, done = [], [f"Not a command: {cmd.text[:60]!r}. {self._commands_help()}"], False
+        elif self._ares_refused(verb):
+            actions, replies, done = [], [ARES_OFF_TEXT], False
         elif self._emergency_refused(verb, by):
             actions, replies, done = [], [EMERGENCY_ONLY], False
         else:
@@ -797,6 +812,8 @@ class Engine:
             reason, replies, done = NOT_AN_OPERATOR, [self._not_operator(by)], False
         elif verb not in PANEL_VERBS:
             replies, done = [f"Not a panel command: {cmd.text[:60]!r}."], False
+        elif self._ares_refused(verb):
+            reason, replies, done = ARES_OFF, [ARES_OFF_TEXT], False
         elif self._emergency_refused(verb, by):
             reason, replies, done = NOT_EMERGENCY_CONTROL, [EMERGENCY_ONLY], False
         elif verb in OPENING and self.health.radio != "ok":
@@ -849,6 +866,12 @@ class Engine:
         where = f"net {net['id']}" if net else "no net open: not recorded"
         return [Send(text, ts, record=record), Log("info", f"panel say from {by} ({where}): {text!r}"),
                 self._panel_answer(say.req_id, "On its way to the channel.", True)]
+
+    def _ares_refused(self, verb: str | None) -> bool:
+        """Whether this command opens an ARES net (an EmCom exercise or an emergency net) while
+        the website has ARES nets turned off (contract 1.6). Only opening is refused: a net of
+        those kinds that is already open runs to its end, and may be extended, closed or stopped."""
+        return not self.config.ares and verb in ARES_VERBS
 
     def _emergency_refused(self, verb: str, call: str) -> bool:
         """Whether the emergency net control list refuses this command: opening an emergency

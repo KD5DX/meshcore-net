@@ -608,6 +608,62 @@ def test_a_website_older_than_contract_1_1_leaves_emergency_nets_to_every_operat
     r.assert_valid()
 
 
+# ---- ARES nets turned off on the website (contract 1.6) ---------------------------------------
+
+ARES_OFF_TEXT = "ARES nets are turned off for this station."
+
+
+def test_with_ares_nets_off_exercises_and_emergency_nets_are_refused_on_the_channel():
+    # KJ5HST is on the emergency list (example_json's default): the switch overrides the list.
+    r = Run(config(occurrences=[], ares=False), now=T0)
+    minute = iter(range(0, 60, 2))
+    me = lambda text: r.command(text, T0 + next(minute) * MINUTE)  # noqa: E731
+    me("!net exercise 30")   # refused
+    me("!net drill 30")      # the other word for an exercise: refused
+    me("!net emergency 30")  # refused
+    me("!net help")          # names only the verbs that work
+    me("!net open 30")       # an open net still opens, and closes
+    me("!net close")
+    commands = [(e.data["text"], e.data["accepted"], e.data["reason"]) for e in r.events("command")]
+    assert [c for c in commands if not c[1]] == [
+        ("!net exercise 30", False, "ares-off"),
+        ("!net drill 30", False, "ares-off"),
+        ("!net emergency 30", False, "ares-off"),
+    ]
+    assert [e.data["kind"] for e in r.events("net.opened")] == ["open"]
+    answers = [text for _, text in r.answers()]
+    assert answers[:3] == ["@KJ5HST " + ARES_OFF_TEXT] * 3
+    assert answers[3].startswith("@KJ5HST Cmds: !net open [min], extend min")
+    assert "exercise" not in answers[3] and "emergency" not in answers[3]
+    r.assert_valid()
+
+
+def test_with_ares_nets_off_the_console_is_refused_and_its_result_says_why():
+    r = Run(config(occurrences=[], ares=False), now=T0)
+    for i, text in enumerate(("NET EXERCISE 30", "NET DRILL 30", "NET EMERGENCY 30", "hello", "NET OPEN 30"), 1):
+        r.do(ConsoleCommand(i, text, "KJ5HST"))
+    results = [(e.data["accepted"], e.data["reply"]) for e in r.events("console.command")]
+    assert results[:3] == [(False, ARES_OFF_TEXT)] * 3
+    assert results[3][1].startswith("Not a command") and "exercise" not in results[3][1]
+    assert results[4][0] is True
+    assert [e.data["kind"] for e in r.events("net.opened")] == ["open"]
+    r.assert_valid()
+
+
+def test_an_ares_net_open_when_ares_nets_are_turned_off_runs_to_its_end():
+    r = Run(config(occurrences=[]), now=T0)
+    r.command("!net exercise 30", T0)
+    r.do(ConfigUpdate(config(occurrences=[], ares=False)), T0 + MINUTE)
+    r.command("!net extend 15", T0 + 2 * MINUTE)    # the open exercise may still be extended
+    r.command("!net close", T0 + 4 * MINUTE)        # and closed
+    r.command("!net exercise 30", T0 + 6 * MINUTE)  # a new one is refused
+    assert [e.data["kind"] for e in r.events("net.opened")] == ["drill"]
+    assert [e.data["closes_at"] for e in r.events("net.changed")] == [T0 + 45 * MINUTE]
+    assert [e.data["status"] for e in r.events("net.closed")] == ["closed_early"]
+    assert r.events("command")[-1].data["reason"] == "ares-off"
+    r.assert_valid()
+
+
 # ---- commands on the channel: once, rationed, and out of the net's record ---------------------
 
 def test_a_command_the_mesh_delivers_twice_runs_once():

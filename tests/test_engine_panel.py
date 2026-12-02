@@ -63,6 +63,17 @@ def test_a_callsign_not_on_the_net_control_list_is_refused_whatever_the_pin_says
                                                   "reason": "not-an-operator", "via": "panel"}
 
 
+def test_with_ares_nets_off_the_exercise_and_emergency_buttons_are_refused():
+    run = Run(config(occurrences=(), ares=False))
+    for req_id, text in (("r1", "NET EXERCISE 40"), ("r2", "NET EMERGENCY 40")):
+        [answer] = answers(press(run, req_id, text))
+        assert not answer.accepted and answer.reply == "ARES nets are turned off for this station."
+    assert run.engine.net is None
+    assert [e.data["reason"] for e in run.events("command")] == ["ares-off", "ares-off"]
+    [opened] = answers(press(run, "r3", "NET OPEN 30"))
+    assert opened.accepted and run.engine.net["kind"] == "open"
+
+
 def test_an_emergency_net_takes_a_callsign_on_the_emergency_list():
     run = Run(config(occurrences=()))  # operators KD5DX and KJ5HST; emergency: KJ5HST
     [refused] = answers(press(run, "r1", "NET EMERGENCY 60", by="KD5DX"))

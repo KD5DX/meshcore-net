@@ -49,6 +49,14 @@ def test_the_emergency_list_is_upper_cased_and_optional_for_an_older_website():
     assert NetConfig.parse(older).emergency_operators is None
 
 
+def test_ares_nets_are_on_unless_the_website_turns_them_off_from_contract_1_6():
+    assert NetConfig.parse(example_json()).ares is True  # a website older than 1.6 sends no field
+    assert NetConfig.parse(example_json(ares=False)).ares is False
+    assert NetConfig.parse(example_json(ares=True)).ares is True
+    with pytest.raises(ConfigError, match=r"config\.ares: must be bool"):
+        NetConfig.parse(example_json(ares="false"))
+
+
 def test_the_station_id_is_optional_for_an_older_website():
     assert NetConfig.parse(example_json(station="kd5dx-2")).station == "kd5dx-2"
     assert NetConfig.parse(example_json()).station is None
