@@ -10,6 +10,7 @@
     meshcorenet update           upgrade MeshCoreNet from its git checkout or GitHub; restart the service
     meshcorenet simulate         run a net with no radio and no website
     meshcorenet panel-demo       the station's panel, showing a pretend net
+    meshcorenet panel-pin        set the PIN other devices sign in to the station's panel with
 
 Everything lives in one folder: ``~/.config/meshcorenet`` unless ``--home`` or
 ``MESHCORENET_HOME`` says otherwise.
@@ -704,6 +705,33 @@ def simulate(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def read_pin() -> str:
+    """The new PIN, typed twice without an echo; or, from a pipe, the first line."""
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\n")
+    pin = getpass.getpass("New panel PIN (4 or more characters): ")
+    if getpass.getpass("The same PIN again: ") != pin:
+        raise SystemExit("meshcorenet: the two PINs differ; nothing was changed")
+    return pin
+
+
+def panel_pin(args: argparse.Namespace) -> int:
+    from .panelauth import PinError, Secret, write_secret
+
+    cfg = load_config(args)
+    try:
+        path = write_secret(cfg.home, Secret.new(read_pin(), int(time.time() * 1000)))
+    except PinError as e:
+        print(f"meshcorenet: {e}; nothing was changed", file=sys.stderr)
+        return 2
+    print(f"Saved ({path}, readable by you only). Every device signed in before is signed out; the station "
+          "uses the new PIN at once, with no restart.")
+    if cfg.panel.listen != "lan" or not cfg.panel.on:
+        print('Devices on the home Wi-Fi reach the panel only with [panel] enabled = true and listen = "lan" in '
+              f"{cfg.home / CONFIG_FILE} (then restart the station).")
+    return 0
+
+
 def panel_demo(args: argparse.Namespace) -> int:
     from .demo import run_demo
 
@@ -770,6 +798,9 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--out", metavar="FILE", help="write the events as contract v1 POST /events batches (JSON)")
     sim.add_argument("--quiet", action="store_true", help="no transcript")
     sim.set_defaults(func=simulate)
+
+    command("panel-pin", help="set the PIN other devices on the home Wi-Fi sign in to the station's panel with"
+            ).set_defaults(func=panel_pin)
 
     demo = command("panel-demo", help="the station's panel on this computer, showing a pretend net: no radio, "
                                       "no website, nothing kept")

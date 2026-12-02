@@ -38,7 +38,7 @@ class LocalConfigError(ValueError):
 
 
 PANEL_PORT = 8765
-PANEL_LISTEN = ("local",)  # "lan" (the home Wi-Fi) comes with the panel's PIN
+PANEL_LISTEN = ("local", "lan")  # this computer only; or the home Wi-Fi too, with a PIN
 
 
 @dataclass(frozen=True)
@@ -66,10 +66,8 @@ class PanelSettings:
         if not isinstance(enabled, bool):
             problems.append(f"enabled = {enabled!r} is not true or false")
             enabled = False
-        if listen == "lan":
-            problems.append('listen = "lan" needs a PIN, and this version of MeshCoreNet has none yet')
-        elif listen not in PANEL_LISTEN:
-            problems.append(f"listen = {listen!r} is not \"local\"")
+        if listen not in PANEL_LISTEN:
+            problems.append(f"listen = {listen!r} is not \"local\" or \"lan\"")
         if not isinstance(listen, str):
             listen = "local"
         if type(port) is not int or not 1024 <= port <= 65535:
@@ -164,6 +162,6 @@ token_env = {q(token_env)}   # the token method instead: the environment variabl
 
 [panel]
 enabled = {"true" if panel.enabled else "false"}   # the station's own page, on this computer's screen: http://127.0.0.1:{panel.port}/
-listen = {q(panel.listen)}   # local: this computer only
+listen = {q(panel.listen)}   # local: this computer only; lan: the home Wi-Fi too, with a PIN (meshcorenet panel-pin)
 port = {int(panel.port)}
 """
