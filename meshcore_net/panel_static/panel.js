@@ -348,12 +348,203 @@
     );
   }
 
+  // ---- the controls and Say -----------------------------------------------------------------
+  //
+  // The station's engine decides every press, as it decides the console's: whoever is chosen
+  // here must be on the club's net control list, each request runs once (a retry with the same
+  // id gets the same answer), and nothing is said on the air in answer.
+
+  const VERB_LABEL = { open: "Open net", exercise: "EmCom exercise", emergency: "Emergency net",
+    extend: "Extend", close: "Close", stop: "Stop", status: "Status" };
+  const WHEN_IDLE = ["open", "exercise", "emergency"];
+  const WHEN_OPEN = ["extend", "close", "stop"];
+  const EXTEND_MINUTES = 15;
+  let by = "";
+  let busy = false;
+  try { by = localStorage.getItem("panel-by") || ""; } catch (e) { /* private mode */ }
+
+  /** A request id. Not crypto.randomUUID(): that needs HTTPS, and a phone on the Wi-Fi has http. */
+  function requestId() {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function ask(path, body) {
+    try {
+      const r = await fetch(path, {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Panel": "1" },
+        body: JSON.stringify(body),
+      });
+      if (r.status === 401) {
+        location.reload();
+        return null;
+      }
+      const answer = await r.json().catch(() => null);
+      if (answer && typeof answer.reply === "string") return answer;
+      return { reply: `The station refused it (${r.status}).`, accepted: false };
+    } catch (e) {
+      return { reply: "The station cannot be reached. Nothing was sent.", accepted: false };
+    }
+  }
+
+  function setReply(id, text, accepted) {
+    const p = $(id);
+    p.textContent = text || "";
+    p.className = `reply${accepted === true ? " reply-done" : accepted === false ? " reply-refused" : ""}`;
+  }
+
+  function pickers() {
+    const calls = state ? state.operators : [];
+    if (by && calls.length && !calls.includes(by)) by = "";
+    for (const select of document.querySelectorAll("select.by")) {
+      const want = ["", ...calls].join("|");
+      if (select.dataset.calls !== want) {
+        select.replaceChildren(el("option", "", "Who?"), ...calls.map((c) => el("option", "", c)));
+        select.firstChild.value = "";
+        select.dataset.calls = want;
+      }
+      select.value = by;
+    }
+  }
+
+  function choose(call) {
+    by = call;
+    try { localStorage.setItem("panel-by", by); } catch (e) { /* private mode */ }
+    setReply("reply", "");
+    setReply("say-reply", "");
+    pickers();
+    controls();
+  }
+
+  function controls() {
+    const n = state && state.net;
+    const open = !!(n && n.open);
+    const ready = !!(state && !state.waiting) && !busy;
+    for (const verb of [...WHEN_IDLE, ...WHEN_OPEN]) {
+      const button = $(`b-${verb}`);
+      button.hidden = open ? !WHEN_OPEN.includes(verb) : !WHEN_IDLE.includes(verb);
+      button.disabled = !ready || !by;
+    }
+    $("minutes").hidden = open;
+    $("b-status").disabled = !ready || !by;
+    const emergencyList = state && state.emergency_operators;
+    if (!open && emergencyList && by && !emergencyList.includes(by)) {
+      $("b-emergency").disabled = true;
+      $("b-emergency").title = `${by} is not on the emergency net control list`;
+    } else {
+      $("b-emergency").title = "";
+    }
+    $("say-send").disabled = !ready || !by || sayBytes() > 160 || !$("say-text").value.trim();
+    if (!by && !$("reply").textContent) setReply("reply", "Choose who is pressing first.");
+  }
+
+  /** What the person sees asked before a press that cannot be taken back, or null. */
+  function question(verb, minutes) {
+    const next = state && state.next;
+    const skips = next && WHEN_IDLE.includes(verb) && next.opens_at < serverNow() + minutes * 60000
+      ? ` ${day(next.opens_at)} at ${time(next.opens_at)} (${next.title}) would be skipped: it opens while this ` +
+        "net is still open." : "";
+    if (verb === "close") return ["Close the net now? The station says its closing message.", "Close the net"];
+    if (verb === "stop") {
+      return ["Stop the net now, without a closing message? Anything waiting to be sent is dropped.", "Stop the net"];
+    }
+    if (verb === "emergency") {
+      return [`Open an emergency net for ${minutes} minutes? It runs under emergency protocols.${skips}`,
+        "Open the emergency net"];
+    }
+    if (skips) return [`Open ${verb === "exercise" ? "an EmCom exercise" : "a net"} for ${minutes} minutes?${skips}`,
+      "Open it anyway"];
+    return null;
+  }
+
+  function confirmed(text, yes) {
+    return new Promise((resolve) => {
+      const dialog = $("confirm");
+      $("confirm-text").textContent = text;
+      $("confirm-yes").textContent = yes;
+      dialog.hidden = false;
+      $("confirm-no").focus();
+      const done = (answer) => {
+        dialog.hidden = true;
+        $("confirm-yes").onclick = $("confirm-no").onclick = null;
+        document.removeEventListener("keydown", escape);
+        resolve(answer);
+      };
+      const escape = (event) => { if (event.key === "Escape") done(false); };
+      $("confirm-yes").onclick = () => done(true);
+      $("confirm-no").onclick = () => done(false);
+      document.addEventListener("keydown", escape);
+    });
+  }
+
+  async function press(verb) {
+    if (!by) return setReply("reply", "Choose who is pressing first.", false);
+    const minutes = WHEN_IDLE.includes(verb) ? Number($("minutes").value) : verb === "extend" ? EXTEND_MINUTES : null;
+    const q = question(verb, minutes);
+    if (q && !(await confirmed(q[0], q[1]))) return setReply("reply", "Nothing was done.");
+    busy = true;
+    controls();
+    setReply("reply", `${VERB_LABEL[verb]}…`);
+    const body = { req_id: requestId(), verb, by };
+    if (minutes !== null) body.minutes = minutes;
+    const answer = await ask("/api/command", body);
+    busy = false;
+    controls();
+    if (answer) setReply("reply", answer.reply, answer.accepted);
+  }
+
+  function sayBytes() {
+    const name = (state && state.station.node_name) || "";
+    return new TextEncoder().encode(`${name}: ${$("say-text").value.trim()}`).length;
+  }
+
+  /** The text's own bytes against the room the station's name leaves ("KD5DX NetBot: " takes 14). */
+  function sayCount() {
+    const name = (state && state.station.node_name) || "";
+    const room = 160 - new TextEncoder().encode(`${name}: `).length;
+    const used = new TextEncoder().encode($("say-text").value.trim()).length;
+    const count = $("say-count");
+    count.textContent = `${used}/${room}`;
+    count.className = `say-count${used > room ? " say-count-over" : ""}`;
+    controls();
+  }
+
+  async function say(event) {
+    event.preventDefault();
+    const text = $("say-text").value.trim();
+    if (!by) return setReply("say-reply", "Choose who is typing first.", false);
+    if (!text || sayBytes() > 160) return;
+    busy = true;
+    controls();
+    const answer = await ask("/api/say", { req_id: requestId(), text, by });
+    busy = false;
+    if (answer) {
+      setReply("say-reply", answer.reply, answer.accepted);
+      if (answer.accepted) $("say-text").value = "";
+    }
+    sayCount();
+  }
+
+  for (const verb of [...WHEN_IDLE, ...WHEN_OPEN, "status"]) $(`b-${verb}`).addEventListener("click", () => press(verb));
+  for (const select of document.querySelectorAll("select.by")) {
+    select.addEventListener("change", () => choose(select.value));
+  }
+  $("say").addEventListener("submit", say);
+  $("say-text").addEventListener("input", sayCount);
+  pickers();
+  controls(); // disabled until the first state arrives
+
   // ---- the loop ----------------------------------------------------------------------------
 
   function render() {
     net();
     channel();
     station();
+    pickers();
+    sayCount();
     tick();
   }
 

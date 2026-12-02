@@ -166,7 +166,7 @@ async def run_demo(name: str, *, port: int = DEMO_PORT, speed: float = DEFAULT_S
             return 1
         print(f"The panel: {station.panel.url}\n"
               f"A pretend net ({name}), {speed:g} times real time. Nothing goes on the air or to the website, "
-              "and nothing is kept. Ctrl-C stops.", flush=True)
+              f"and nothing is kept. Ctrl-C stops.\nIts folder, deleted when it stops: {tmp}", flush=True)
         if lan:
             # A config.toml of its own, so that `meshcorenet --home <this folder> panel-pin` works here.
             (Path(tmp) / CONFIG_FILE).write_text(render(DEFAULT_STATION, "http://localhost", station.cfg.radio, "",

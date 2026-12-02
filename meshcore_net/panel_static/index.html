@@ -37,11 +37,39 @@
 <main id="main">
   <section id="tab-net" class="tab" role="tabpanel" aria-labelledby="key-net">
     <p id="net-summary" class="summary"></p>
+    <div class="controls">
+      <label class="picker">As <select id="by-net" class="by" aria-label="Who is pressing"></select></label>
+      <div class="buttons">
+        <select id="minutes" class="minutes" aria-label="For how long">
+          <option value="30">30 min</option>
+          <option value="45">45 min</option>
+          <option value="60" selected>60 min</option>
+          <option value="90">90 min</option>
+          <option value="120">2 hours</option>
+        </select>
+        <button id="b-open" class="btn" type="button">Open net</button>
+        <button id="b-exercise" class="btn" type="button">EmCom exercise</button>
+        <button id="b-emergency" class="btn btn-danger" type="button">Emergency</button>
+        <button id="b-extend" class="btn" type="button">+15 min</button>
+        <button id="b-close" class="btn" type="button">Close net</button>
+        <button id="b-stop" class="btn btn-danger" type="button">Stop</button>
+        <button id="b-status" class="btn" type="button">Status</button>
+      </div>
+      <p id="reply" class="reply" role="status"></p>
+    </div>
     <ol id="roster" class="roster"></ol>
     <p id="roster-empty" class="empty" hidden></p>
   </section>
 
   <section id="tab-channel" class="tab" role="tabpanel" aria-labelledby="key-channel" hidden>
+    <form id="say" class="say" novalidate>
+      <label class="picker">As <select id="by-say" class="by" aria-label="Who is typing"></select></label>
+      <input id="say-text" type="text" maxlength="200" autocomplete="off" enterkeyhint="send"
+             placeholder="Say on the channel, as the station" aria-label="Say on the channel">
+      <span id="say-count" class="say-count" aria-live="polite"></span>
+      <button id="say-send" class="btn btn-go" type="submit">Send</button>
+      <p id="say-reply" class="reply" role="status"></p>
+    </form>
     <ol id="feed" class="feed"></ol>
     <p id="feed-empty" class="empty" hidden></p>
   </section>
@@ -50,6 +78,16 @@
     <div id="facts" class="facts"></div>
   </section>
 </main>
+
+<div id="confirm" class="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-text" hidden>
+  <div class="confirm-box">
+    <p id="confirm-text" class="confirm-text"></p>
+    <div class="confirm-buttons">
+      <button id="confirm-no" class="btn" type="button">Cancel</button>
+      <button id="confirm-yes" class="btn btn-go" type="button">Yes</button>
+    </div>
+  </div>
+</div>
 
 <nav class="keys" role="tablist" aria-label="Views">
   <button id="key-net" class="key" type="button" role="tab" aria-controls="tab-net" aria-selected="true">
