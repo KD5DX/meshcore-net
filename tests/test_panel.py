@@ -595,3 +595,191 @@ def test_panel_pin_reads_a_piped_pin(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO("90210\n"))
     assert cli.main(["--home", str(tmp_path), "panel-pin"]) == 0
     assert SecretFile(tmp_path / SECRET_FILE).get().matches("90210")
+
+
+# ---- the PIN and the home Wi-Fi ----------------------------------------------------------------
+
+from meshcore_net.panel import is_loopback, same_origin  # noqa: E402
+from meshcore_net.panelauth import Secret, write_secret  # noqa: E402
+
+PIN = "4821"
+
+
+class Remote(Panel):
+    """The panel as a phone on the Wi-Fi meets it: the tests connect from this computer, which
+    the real panel trusts."""
+
+    def trusted(self, request):
+        return False
+
+
+def lan_panel(st, cls=Panel) -> Panel:
+    st.panel = cls(st, PanelSettings(enabled=True, listen="lan", port=0), hostname="pi-shack")
+    return st.panel
+
+
+async def post(port: int, path: str, body, *, host: str | None = None, origin=..., panel_header: bool = True,
+               content_type: str = "application/json", cookie: str | None = None):
+    host = host or f"127.0.0.1:{port}"
+    headers = {"Host": host, "Content-Type": content_type}
+    if origin is ...:
+        origin = f"http://{host}"
+    if origin:
+        headers["Origin"] = origin
+    if panel_header:
+        headers["X-Panel"] = "1"
+    if cookie:
+        headers["Cookie"] = cookie
+    data = json.dumps(body) if content_type == "application/json" else str(body)
+    async with aiohttp.ClientSession() as http:
+        async with http.post(f"http://127.0.0.1:{port}{path}", data=data, headers=headers) as r:
+            return r.status, r.headers.copy(), await r.read()
+
+
+def session_cookie(headers) -> str:
+    return headers["Set-Cookie"].split(";")[0]  # "panel=…"
+
+
+@pytest.mark.parametrize("remote, loopback", [("127.0.0.1", True), ("::1", True), ("::ffff:127.0.0.1", True),
+                                              ("192.168.86.30", False), ("fe80::1", False), (None, False), ("", False)])
+def test_only_the_stations_own_computer_is_a_loopback_peer(remote, loopback):
+    assert is_loopback(remote) is loopback
+
+
+@pytest.mark.parametrize("origin, host, same", [
+    ("http://192.168.86.41:8765", "192.168.86.41:8765", True), ("http://pi-shack.local:8765", "PI-SHACK.local:8765", True),
+    ("http://evil.example", "192.168.86.41:8765", False), ("https://192.168.86.41:8765", "192.168.86.41:8765", False),
+    ("null", "192.168.86.41:8765", False), (None, "192.168.86.41:8765", False),
+])
+def test_a_post_must_come_from_a_page_with_the_same_origin(origin, host, same):
+    assert same_origin(origin, host) is same
+
+
+def test_on_the_wifi_with_no_pin_set_a_device_is_shown_only_how_to_set_one(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        lan_panel(st, Remote)
+        tasks = await st.start()
+        port = st.panel.port
+        status, _, page = await get(port, "/")
+        assert status == 200 and b"meshcorenet panel-pin" in page and b"panel.js" not in page
+        assert (await get(port, "/api/state"))[0] == 401
+        assert (await post(port, "/api/login", {"pin": PIN}))[0] == 409
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_the_stations_own_screen_needs_no_pin_even_open_to_the_wifi(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        lan_panel(st)  # the real panel; the test connects from this computer
+        tasks = await st.start()
+        assert {a[0] for a in st.panel._runner.addresses} & {"0.0.0.0", "::"}  # every address
+        status, _, page = await get(st.panel.port, "/")
+        assert status == 200 and b"panel.js" in page
+        assert (await get(st.panel.port, "/api/state"))[0] == 200
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_on_the_wifi_a_device_signs_in_with_the_pin_until_the_pin_changes(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        write_secret(tmp_path, Secret.new(PIN, 0))
+        lan_panel(st, Remote)
+        tasks = await st.start()
+        port = st.panel.port
+        status, _, page = await get(port, "/")
+        assert status == 200 and b"login.js" in page
+        assert (await get(port, "/api/state"))[0] == 401
+        assert (await post(port, "/api/login", {"pin": "1234"}))[0] == 401
+        status, headers, _ = await post(port, "/api/login", {"pin": PIN})
+        assert status == 204
+        attrs = headers["Set-Cookie"].lower()
+        assert "httponly" in attrs and "samesite=strict" in attrs and "max-age=7776000" in attrs
+        cookie = session_cookie(headers)
+        assert (await get(port, "/api/state", Cookie=cookie))[0] == 200
+        status, _, page = await get(port, "/", Cookie=cookie)
+        assert b"panel.js" in page
+        write_secret(tmp_path, Secret.new("9157", 0))  # meshcorenet panel-pin: a new PIN
+        assert (await get(port, "/api/state", Cookie=cookie))[0] == 401
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_five_wrong_pins_lock_a_device_out_and_then_even_the_right_one_waits(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        write_secret(tmp_path, Secret.new(PIN, 0))
+        lan_panel(st, Remote)
+        tasks = await st.start()
+        for _ in range(5):
+            assert (await post(st.panel.port, "/api/login", {"pin": "0000"}))[0] == 401
+        status, headers, _ = await post(st.panel.port, "/api/login", {"pin": PIN})
+        assert status == 429 and headers["Retry-After"] == "300"
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_a_burst_of_guesses_cannot_outrun_the_lockout(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        write_secret(tmp_path, Secret.new(PIN, 0))
+        lan_panel(st, Remote)
+        tasks = await st.start()
+        answers = await asyncio.gather(*(post(st.panel.port, "/api/login", {"pin": f"00{i:02d}"}) for i in range(10)))
+        await finish(st, tasks)
+        return sorted(a[0] for a in answers)
+    assert asyncio.run(t()) == [401] * 5 + [429] * 5
+
+
+@pytest.mark.parametrize("change, status", [
+    ({"panel_header": False}, 403), ({"origin": "http://evil.example"}, 403), ({"origin": None}, 403),
+    ({"content_type": "text/plain"}, 415), ({"content_type": "application/x-www-form-urlencoded"}, 415),
+])
+def test_a_post_must_be_json_from_the_panels_own_page(tmp_path, change, status):
+    async def t():
+        st = make(tmp_path, Clock())
+        write_secret(tmp_path, Secret.new(PIN, 0))
+        lan_panel(st, Remote)
+        tasks = await st.start()
+        got = (await post(st.panel.port, "/api/login", {"pin": PIN}, **change))[0]
+        await finish(st, tasks)
+        return got
+    assert asyncio.run(t()) == status
+
+
+@pytest.mark.parametrize("host, allowed", [
+    ("192.168.86.41", True), ("pi-shack", True), ("pi-shack.local", True), ("[fd00::41]", True),
+    ("localhost", True), ("mcarc.org", False), ("evil.example", False), ("pi-shack.evil.example", False),
+])
+def test_on_the_wifi_the_host_must_name_the_station(tmp_path, host, allowed):
+    async def t():
+        st = make(tmp_path, Clock())
+        lan_panel(st)
+        tasks = await st.start()
+        got = (await get(st.panel.port, "/api/state", f"{host}:{st.panel.port}"))[0]
+        await finish(st, tasks)
+        return got
+    assert (asyncio.run(t()) != 400) is allowed
+
+
+@pytest.mark.parametrize("peer, trusted", [(("127.0.0.1", 50000), True), (("::1", 50000, 0, 0), True),
+                                           (("192.168.86.30", 50000), False), (("fd00::30", 50000, 0, 0), False)])
+def test_the_real_panel_trusts_only_a_request_from_its_own_computer(tmp_path, peer, trusted):
+    from unittest import mock
+
+    from aiohttp.test_utils import make_mocked_request
+    st = make(tmp_path, Clock())
+    panel = lan_panel(st)
+    transport = mock.Mock()
+    transport.get_extra_info.side_effect = lambda name, default=None: peer if name == "peername" else default
+    request = make_mocked_request("GET", "/api/state", headers={"Host": "pi-shack.local:8765"}, transport=transport)
+    assert panel.trusted(request) is trusted
+    assert panel.signed_in(request) is trusted  # no PIN and no cookie: only the station's own screen
+
+
+def test_the_page_writes_times_the_clubs_way_whatever_the_browsers_language():
+    script = (STATIC / "panel.js").read_text()
+    assert 'const LOCALE = "en-US";' in script
+    assert "DateTimeFormat(undefined" not in script and script.count("DateTimeFormat(LOCALE") == 2
