@@ -45,11 +45,11 @@
   const time = (ms) => fmt(ms, { hour: "numeric", minute: "2-digit" });
   const day = (ms) => fmt(ms, { weekday: "short", month: "short", day: "numeric" });
 
-  /** "42:10" under an hour, "1 h 05 min" under a day, "5 d 21 h" beyond. */
-  function span(ms) {
+  /** "42:10" under an hour ("42 min" when ``rough``), "1 h 05 min" under a day, "5 d 21 h" beyond. */
+  function span(ms, rough = false) {
     const s = Math.max(0, Math.round(ms / 1000));
     const m = Math.floor(s / 60);
-    if (m < 60) return `${m}:${String(s % 60).padStart(2, "0")}`;
+    if (m < 60) return rough ? `${Math.max(1, m)} min` : `${m}:${String(s % 60).padStart(2, "0")}`;
     const h = Math.floor(m / 60);
     if (h < 24) return `${h} h ${String(m % 60).padStart(2, "0")} min`;
     return `${Math.floor(h / 24)} d ${h % 24} h`;
@@ -65,6 +65,9 @@
     skipped: "skipped",
   };
   const SENT = { queued: "sending", sent: "sent", failed: "not sent", dropped: "dropped" };
+
+  /** "Scheduled net" → "scheduled net", but "EmCom exercise" stays as it is. */
+  const lowerFirst = (s) => (/^[A-Z][a-z]+\b/.test(s || "") ? s[0].toLowerCase() + s.slice(1) : s || "");
 
   function hopsLabel(hops) {
     if (hops === null || hops === undefined) return "hops not known";
@@ -95,11 +98,14 @@
       .trim();
   }
 
-  /** What a check-in said, without the callsign and the name already shown beside it. */
+  /** What a check-in said, without the command, the tag, the callsign, and the name already
+   *  shown beside it ("AI5KC-James-L1" sends "AI5KC James Bexar County": James once). */
   function saidText(entry) {
     const rest = senderRest(entry.station, entry.sender);
-    let text = entry.text || "";
-    for (const word of [entry.station, ...rest.split(" ")]) {
+    const tag = state && state.station.checkin_tag;
+    let text = (entry.text || "").replace(/^\s*(!net\s+)?qni\b[\s:,-]*/i, "");
+    if (tag) text = text.split(/\s+/).filter((w) => w.toLowerCase() !== tag.toLowerCase()).join(" ");
+    for (const word of [entry.station, ...rest.split(/[^\p{L}\p{N}]+/u)]) {
       if (!word) continue;
       const w = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       text = text.replace(new RegExp(`(^|\\s)${w}(?=\\s|$)`, "i"), "$1");
@@ -130,8 +136,8 @@
       title = `${n.title}, until ${n.until}`;
       countdown = `${span(n.closes_at - serverNow())} left`;
     } else if (state.next) {
-      title = `Next: ${state.next.title}, ${day(state.next.opens_at)} at ${time(state.next.opens_at)}`;
-      countdown = `in ${span(state.next.opens_at - serverNow())}`;
+      title = `Next net ${day(state.next.opens_at)}, ${time(state.next.opens_at)}`;
+      countdown = `in ${span(state.next.opens_at - serverNow(), true)}`;
     } else {
       title = "No net scheduled";
     }
@@ -197,15 +203,16 @@
     count.textContent = String(n.roster.length);
     count.hidden = false;
 
-    const kind = n.kind_name || n.kind;
-    const opened = n.opened_at ? `opened ${time(n.opened_at)}` : "";
+    const kind = lowerFirst(n.kind_name || n.kind);
+    const opened = n.opened_at || n.opens_at;
     if (n.open) {
-      summary.append(el("strong", "", n.title), `, ${kind}, ${opened}` +
+      summary.append(el("strong", "", n.title), ` (${kind}), opened ${time(opened)}` +
         (n.opened_by ? ` by ${n.opened_by}` : "") + `. ${n.roster.length} checked in.`);
     } else {
-      const closed = n.closed_at ? `, ${STATUS[n.status] || n.status || "closed"} at ${time(n.closed_at)}` : "";
+      const until = n.closed_at ? ` to ${time(n.closed_at)}` : "";
+      const how = n.status && n.status !== "closed" ? `, ${STATUS[n.status] || n.status}` : "";
       summary.append("Last net: ", el("strong", "", n.title),
-        `, ${kind}, ${day(n.opened_at || n.opens_at)}, ${opened}${closed}. ${n.roster.length} checked in.`);
+        ` (${kind}), ${day(opened)}, ${time(opened)}${until}${how}. ${n.roster.length} checked in.`);
     }
 
     if (n.roster.length === 0) {

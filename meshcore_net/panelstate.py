@@ -173,6 +173,7 @@ class PanelState:
                         "started_at": int(st.started * 1000),
                         "node_name": engine.node_name if engine is not None else st.radio.status.node_name,
                         "channel": cfg.channel if cfg else None, "club_call": cfg.club_call if cfg else None,
+                        "checkin_tag": cfg.checkin_tag if cfg else None,
                         "timezone": cfg.timezone if cfg else None},
             "health": self._health(now),
             "next": None if not nxt else {"title": nxt.title, "date": nxt.date, "opens_at": nxt.opens_at,
