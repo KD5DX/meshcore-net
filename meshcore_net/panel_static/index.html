@@ -6,7 +6,10 @@
 <meta name="color-scheme" content="dark">
 <title>Net station</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/leaflet/leaflet.css">
 <link rel="stylesheet" href="/static/panel.css">
+<script src="/static/leaflet/leaflet.js" defer></script>
+<script src="/static/map.js" defer></script>
 <script src="/static/panel.js" defer></script>
 </head>
 <body>
@@ -74,6 +77,12 @@
     <p id="feed-empty" class="empty" hidden></p>
   </section>
 
+  <section id="tab-map" class="tab tab-map" role="tabpanel" aria-labelledby="key-map" hidden>
+    <div id="map" class="map" role="region" aria-label="Map of check-ins and the repeaters that carried them"></div>
+    <p id="map-status" class="map-status" hidden></p>
+    <ul id="map-legend" class="map-legend" aria-label="Map key"></ul>
+  </section>
+
   <section id="tab-station" class="tab" role="tabpanel" aria-labelledby="key-station" hidden>
     <div id="facts" class="facts"></div>
   </section>
@@ -95,6 +104,9 @@
   </button>
   <button id="key-channel" class="key" type="button" role="tab" aria-controls="tab-channel" aria-selected="false">
     Channel
+  </button>
+  <button id="key-map" class="key" type="button" role="tab" aria-controls="tab-map" aria-selected="false">
+    Map
   </button>
   <button id="key-station" class="key" type="button" role="tab" aria-controls="tab-station" aria-selected="false">
     Station

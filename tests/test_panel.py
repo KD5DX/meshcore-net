@@ -346,7 +346,7 @@ def test_the_page_never_puts_text_from_the_air_into_markup(script):
 
 
 @pytest.mark.parametrize("page, files", [
-    ("index.html", ["icon.svg", "panel.css", "panel.js"]),
+    ("index.html", ["icon.svg", "leaflet/leaflet.css", "leaflet/leaflet.js", "map.js", "panel.css", "panel.js"]),
     ("login.html", ["icon.svg", "login.js", "panel.css"]),
     ("nopin.html", ["icon.svg", "panel.css"]),
 ])

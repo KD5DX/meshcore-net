@@ -275,7 +275,7 @@ main { overflow-y: auto; overscroll-behavior: contain; }
 
 .keys {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   border-top: 1px solid var(--rule);
   background: var(--navy);
   padding-bottom: env(safe-area-inset-bottom);
@@ -426,3 +426,64 @@ main { overflow-y: auto; overscroll-behavior: contain; }
   .say { grid-template-columns: minmax(0, 1fr) auto; }
   .say .picker { grid-column: 1 / -1; }
 }
+
+/* ---- the map ------------------------------------------------------------------------------ */
+
+.tab-map { position: relative; height: 100%; padding: 0; }
+.map { position: absolute; inset: 0; background: #e8ecf3; }
+.map-status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 500;
+  max-width: 26rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: 0.5rem;
+  background: rgb(14 22 38 / 0.92);
+  color: var(--ink);
+  text-align: center;
+  font-size: var(--text-m);
+}
+.map-legend {
+  position: absolute;
+  left: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 500;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  max-width: calc(100% - 1rem);
+  padding: 0.375rem 0.625rem;
+  border-radius: 0.5rem;
+  background: rgb(14 22 38 / 0.88);
+  font-size: var(--text-s);
+}
+.map-legend li { display: inline-flex; align-items: center; gap: 0.375rem; }
+.map-dot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  color: #fff;
+  font: 700 12px system-ui, sans-serif;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.45);
+}
+.map-legend .map-dot { width: 18px; height: 18px; font-size: 10px; border-width: 1px; }
+.map-dot-small { width: 14px; height: 14px; }
+.map-repeater {
+  width: 16px;
+  height: 16px;
+  transform: rotate(45deg);
+  border: 2px solid var(--amber);
+  border-radius: 3px;
+  background: var(--navy);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+}
+.map-repeater-small { width: 12px; height: 12px; }
+.map-popup { color: #1a2744; font-family: system-ui, sans-serif; }
+.map-popup-title { font-weight: 700; }
+.map-popup div + div { font-size: 13px; color: #3a5380; }
