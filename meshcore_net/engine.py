@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Union
 
 from . import schedule
-from .announce import chunk, format_until, render
+from .announce import MESSAGE_MAX_BYTES, channel_bytes, chunk, format_until, render
 from .auth import NOT_AN_OPERATOR, operator_call
 from .checkin import (QUOTES, callsigns, find_grid, has_position, identify, is_checkin, location, message_id,
                       split_sender)
@@ -57,6 +57,10 @@ NODE_REFRESH = 24 * 60 * MINUTE  # an unchanged repeater is published again once
 HANDLED_KEEP = 35 * 24 * 60 * MINUTE
 CONSOLE_KEEP = 200  # console command ids remembered, so a command the website hands out twice runs once
 COMMANDS_KEEP = 200  # channel command ids remembered, so a command the mesh delivers twice runs once
+PANEL_KEEP = 50  # panel requests remembered with their answers: a retried request runs once, and gets the answer
+PANEL_VERBS = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "STATUS")
+OPENING = ("OPEN", "DRILL", "EMERGENCY")
+SAYS_PER_MINUTE = 6  # the panel's Say: messages on the channel in any minute
 
 # Every answer on the channel floods every repeater in range, so answers are rationed.
 ANSWER_COOLDOWN = MINUTE  # a question or a refusal: one answer per sender per command word in this time
@@ -164,7 +168,27 @@ class Sent:
     record: Emit
 
 
-Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent]
+@dataclass(frozen=True)
+class PanelCommand:
+    """A button pressed on the station's own panel (panel.py). The PIN only says the device may
+    use the panel; who pressed is ``by``, which must be on the club's net control list, and the
+    emergency list applies as to every command. It runs once per ``req_id`` (a Wi-Fi retry or a
+    double tap), and its answer goes back to the panel: nothing is said on the air in answer."""
+    req_id: str
+    text: str  # ``NET OPEN 30``
+    by: str
+
+
+@dataclass(frozen=True)
+class PanelSay:
+    """Text typed on the panel to say on the net channel, as the station."""
+    req_id: str
+    text: str
+    by: str
+
+
+Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent,
+              PanelCommand, PanelSay]
 
 
 # ---- actions --------------------------------------------------------------------------------
@@ -206,7 +230,15 @@ class Log:
     message: str
 
 
-Action = Union[Send, Reply, Silence, Emit, Log]
+@dataclass(frozen=True)
+class PanelAnswer:
+    """The answer to a panel request, for the page that asked (the runner hands it back)."""
+    req_id: str
+    reply: str
+    accepted: bool  # did what was asked
+
+
+Action = Union[Send, Reply, Silence, Emit, Log, PanelAnswer]
 
 
 def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | None]:
@@ -252,7 +284,7 @@ class Engine:
             # "pins" is no longer used (contract 1.3); it stays so that older code still loads this state.
             self.s: dict[str, Any] = {"v": STATE_VERSION, "since": now, "handled": {}, "orphans": [], "pins": {},
                                       "nodes": {}, "published": {}, "net": None, "console": [], "commands": [],
-                                      "answered": {}, "answers": [], "busy": False}
+                                      "answered": {}, "answers": [], "busy": False, "panel": [], "says": []}
         else:
             if state.get("v") != STATE_VERSION:
                 raise ValueError(f"engine state version {state.get('v')!r} is not {STATE_VERSION}")
@@ -262,6 +294,8 @@ class Engine:
             self.s.setdefault("answered", {})
             self.s.setdefault("answers", [])
             self.s.setdefault("busy", False)
+            self.s.setdefault("panel", [])  # state saved before the panel had controls
+            self.s.setdefault("says", [])
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -286,6 +320,10 @@ class Engine:
             out += self._direct(inp, now)
         elif isinstance(inp, ConsoleCommand):
             out += self._console(inp, now)
+        elif isinstance(inp, PanelCommand):
+            out += self._panel(inp, now)
+        elif isinstance(inp, PanelSay):
+            out += self._panel_say(inp, now)
         elif isinstance(inp, Sent):
             out.append(inp.record)
         elif isinstance(inp, Advert):
@@ -723,6 +761,90 @@ class Engine:
         return [Emit("console.command", now, {"id": cmd.id, "by": by, "text": cmd.text[:500], "reply": reply,
                                               "accepted": done}),
                 Log("info", f"console {cmd.text!r} from {by}: {reply}")] + actions
+
+    # ---- the station's panel ------------------------------------------------------------------
+
+    def _panel_again(self, req_id: str) -> PanelAnswer | None:
+        """The answer already given to this request: a retry runs nothing again."""
+        for rid, reply, accepted in self.s["panel"]:
+            if rid == req_id:
+                return PanelAnswer(req_id, reply, accepted)
+        return None
+
+    def _panel_answer(self, req_id: str, reply: str, accepted: bool) -> PanelAnswer:
+        self.s["panel"] = (self.s["panel"] + [[req_id, reply, accepted]])[-PANEL_KEEP:]
+        return PanelAnswer(req_id, reply, accepted)
+
+    def _not_operator(self, by: str) -> str:
+        return f"{by or 'That callsign'} is not on the club's net control list."
+
+    def _panel(self, cmd: PanelCommand, now: int) -> list[Action]:
+        """A button on the station's panel, decided here as a console command is, plus the checks
+        the console gets elsewhere: the website signs in the officer and hands each command out
+        under an id, so for the panel both the operator check and running once live here."""
+        again = self._panel_again(cmd.req_id)
+        if again is not None:
+            return [again]
+        by = cmd.by.strip().upper()[:20]
+        verb, arg = parse_command(cmd.text)
+        actions: list[Action] = []
+        reason = None
+        if by not in self.config.operators:
+            reason, replies, done = NOT_AN_OPERATOR, [self._not_operator(by)], False
+        elif verb not in PANEL_VERBS:
+            replies, done = [f"Not a panel command: {cmd.text[:60]!r}."], False
+        elif self._emergency_refused(verb, by):
+            reason, replies, done = NOT_EMERGENCY_CONTROL, [EMERGENCY_ONLY], False
+        elif verb in OPENING and self.health.radio != "ok":
+            replies, done = ["The radio is not connected, so no net can be opened."], False
+        else:
+            actions, replies, done = self._command(verb, arg, by, now)
+        reply = "\n".join(replies)[:1000]
+        return [Emit("command", now, {"from_call": by or "?", "text": cmd.text[:500], "accepted": done,
+                                      "reason": reason, "via": "panel"}),
+                Log("info", f"panel {cmd.text!r} from {by}: {reply}")] + actions + [
+            self._panel_answer(cmd.req_id, reply, done)]
+
+    def _panel_say(self, say: PanelSay, now: int) -> list[Action]:
+        """Say something on the channel from the panel. Never through ``_say``: that needs an open
+        net, fills templates, and counts against a net's announcements, so Says would silence
+        them. Too long is refused, never cut."""
+        again = self._panel_again(say.req_id)
+        if again is not None:
+            return [again]
+        by = say.by.strip().upper()[:20]
+        text = say.text.strip()
+        self.s["says"] = [t for t in self.s["says"] if now - t < MINUTE]
+        size = channel_bytes(self.node_name, text)
+        refusal = None
+        if by not in self.config.operators:
+            refusal = self._not_operator(by)
+        elif not text:
+            refusal = "There is nothing to say."
+        elif any(ord(c) < 32 or ord(c) == 127 for c in text):
+            refusal = "Say it on one line, with no control characters."
+        elif size > MESSAGE_MAX_BYTES:
+            refusal = (f"Too long: {size} bytes with the station's name in front, and the most is "
+                       f"{MESSAGE_MAX_BYTES}. Shorten it.")
+        elif len(self.s["says"]) >= SAYS_PER_MINUTE:
+            refusal = f"At most {SAYS_PER_MINUTE} messages a minute: wait a moment."
+        elif self.health.radio != "ok":
+            refusal = "The radio is not connected."
+        if refusal is not None:
+            return [Log("info", f"panel say from {by} refused: {refusal}"),
+                    self._panel_answer(say.req_id, refusal, False)]
+        self.s["says"].append(now)
+        ts = now // 1000
+        net = self.net
+        record = None
+        if net:  # part of the net's record, once the radio has taken it
+            record = Emit("net.message", now, {
+                "net": net["id"], "msg": message_id(ts, f"{self.node_name}: {text}"), "sender": self.node_name,
+                "text": text, "kind": "bot", "station": self.config.club_call, "grid": None, "loc": None, "hops": 0,
+                "snr": None, "by": by})
+        where = f"net {net['id']}" if net else "no net open: not recorded"
+        return [Send(text, ts, record=record), Log("info", f"panel say from {by} ({where}): {text!r}"),
+                self._panel_answer(say.req_id, "On its way to the channel.", True)]
 
     def _emergency_refused(self, verb: str, call: str) -> bool:
         """Whether the emergency net control list refuses this command: opening an emergency
