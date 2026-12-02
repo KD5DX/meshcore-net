@@ -53,8 +53,8 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .engine import (ConfigUpdate, ConsoleCommand, Emit, Engine, Health, Input, Log, PanelAnswer, PanelCommand, PanelSay,
-                     Reply, Send, Sent, Silence, Tick)
+from .engine import (ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log, PanelAnswer,
+                     PanelCommand, PanelSay, Reply, Send, Sent, Silence, Tick)
 from .hostsleep import SleepRecord, SleepWatch, span
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
@@ -248,6 +248,10 @@ class Station:
         self._panel_waiting: dict[str, asyncio.Future] = {}  # request id -> the page waiting for its answer
         self.queue: asyncio.Queue = asyncio.Queue()
         self.engine: Engine | None = None
+        # The Emergency Coordinator's passcode (ares.secret), checked before the engine sees a
+        # direct message (aresgate).
+        from .aresgate import Gate
+        self.ares_gate = Gate(cfg.home)
         self.started = clock()
         self.last_heartbeat: Answer | None = None
         self._wake = asyncio.Event()
@@ -363,9 +367,25 @@ class Station:
         while True:
             at, inp = await self.queue.get()
             try:
+                if isinstance(inp, DirectMessage):
+                    inp = await self._gate_dm(inp)
                 self.handle(inp, at)
             except Exception:  # noqa: BLE001  (one bad input must not stop the station)
                 log.exception("could not handle %r", inp)
+
+    async def _gate_dm(self, dm: DirectMessage) -> DirectMessage:
+        """A direct message with any passcode in it checked and masked. If the check fails, the
+        passcode is still masked and the answer is no."""
+        from dataclasses import replace
+
+        from .aresgate import split
+        loop = asyncio.get_running_loop()
+        try:
+            return await self.ares_gate.check(dm, lambda f, *a: loop.run_in_executor(None, f, *a))
+        except Exception:  # noqa: BLE001
+            log.exception("could not check a passcode from %s", dm.key)
+            masked, passcode = split(dm.text)
+            return replace(dm, text=masked, passcode=None if passcode is None else "error")
 
     # ---- the website's config ---------------------------------------------------------------
 

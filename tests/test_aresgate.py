@@ -88,3 +88,25 @@ def test_ares_passcode_keeps_a_hash_for_the_owner_only_and_refuses_a_bad_one(tmp
     answers = iter(["two words!", "two words!"])
     assert cli.main(["--home", str(tmp_path), "ares-passcode"]) == 2
     assert SecretFile(path).get().matches(PASS)  # unchanged
+
+
+def test_the_running_station_masks_the_passcode_before_the_engine_and_every_log_line(tmp_path, caplog):
+    from test_station import Clock, make, stop, until
+
+    async def t():
+        write_secret(tmp_path, Secret.new(PASS, 0), ARES_SECRET_FILE)
+        st = make(tmp_path, Clock())
+        seen: list[DirectMessage] = []
+        handle = st.handle
+        st.handle = lambda inp, at: (seen.append(inp) if isinstance(inp, DirectMessage) else None, handle(inp, at))
+        tasks = await st.start()
+        st.put(DirectMessage(EC, f"!net activate {PASS} emergency KJ5HST 30 Flooding", at=0))
+        await until(lambda: seen)
+        await until(lambda: st.queue.empty())
+        await stop(tasks)
+        return seen
+
+    with caplog.at_level("DEBUG"):
+        seen = asyncio.run(t())
+    assert [(d.text, d.passcode) for d in seen] == [(f"!net activate {MASK} emergency KJ5HST 30 Flooding", "ok")]
+    assert PASS not in caplog.text
