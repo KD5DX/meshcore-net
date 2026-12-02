@@ -88,6 +88,15 @@ class NetRecord:
                 "paths": self.receptions.get(msg, [])}
 
 
+def _activation(net: dict) -> dict | None:
+    """An Emergency Coordinator's activation of a net (contract 1.7), from the engine's open net
+    or a stored net.opened; None for any other net."""
+    if not net.get("activated_by"):
+        return None
+    return {"by": net["activated_by"], "node": net.get("activated_node"), "ncs": net.get("ncs"),
+            "ncs_node": net.get("ncs_node"), "purpose": net.get("purpose")}
+
+
 class PanelState:
     def __init__(self, station: Station, *, run: str | None = None):
         self.station = station
@@ -222,6 +231,9 @@ class PanelState:
             "emergency_operators": list(cfg.emergency_operators) if cfg and cfg.emergency_operators is not None
             else None,
             "ares": cfg.ares if cfg else True,  # contract 1.6: false hides the exercise and emergency buttons
+            # contract 1.8: ARES nets open only on the coordinator's direct message, and an
+            # activated net is run by its net control by direct message: the panel only shows it
+            "activation_by_dm": bool(cfg and cfg.ares_coordinators is not None),
         }
 
     def etag(self, body: str) -> str:
@@ -256,7 +268,7 @@ class PanelState:
             return {"id": net["id"], "open": True, "kind": net["kind"], "kind_name": KIND_NAMES.get(net["kind"]),
                     "title": net["title"], "opens_at": net["opens_at"], "opened_at": net["opened_at"],
                     "closes_at": net["closes_at"], "until": net["until"], "opened_by": net["opened_by"],
-                    "status": None, "closed_at": None,
+                    "status": None, "closed_at": None, "activation": _activation(net),
                     "roster": [n.row(c["msg"], c["station"], c["sender"], c["at"]) for c in net["checkins"]]}
         n = self._net
         if n is None or n.opened is None:
@@ -267,4 +279,5 @@ class PanelState:
         return {"id": n.id, "open": False, "kind": o.get("kind"), "kind_name": KIND_NAMES.get(o.get("kind")),
                 "title": o.get("title"), "opens_at": o.get("opens_at"), "opened_at": n.opened_at,
                 "closes_at": n.closes_at, "until": None, "opened_by": o.get("opened_by"),
-                "status": closed.get("status"), "closed_at": closed.get("closed_at"), "roster": roster}
+                "status": closed.get("status"), "closed_at": closed.get("closed_at"), "roster": roster,
+                "activation": _activation(o)}

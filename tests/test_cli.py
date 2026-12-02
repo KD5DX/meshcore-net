@@ -143,6 +143,7 @@ def doctor(tmp_path, monkeypatch, capsys, config: dict, running_status: dict | N
     (example_json(station="kd5dx-9"), 1, 'so it refuses every event: set station = "kd5dx-9" in config.toml'),
     (example_json(), 0, "older than contract 1.2"),
     (example_json(ares=False), 0, "turned off on the website: EmCom exercises and emergency nets are refused"),
+    (example_json(ares_coordinators=["KI5VKS"]), 0, "but no passcode is set, so none can be: run `meshcorenet ares-passcode`"),
     (example_json(), 0, "emergency nets: limited to KJ5HST"),
 ])
 def test_doctor_checks_the_station_id_the_website_knows_this_key_as(tmp_path, monkeypatch, capsys, config, code,
