@@ -48,6 +48,12 @@ body {
   overflow: hidden;
 }
 
+/* Each region on its own row, so a hidden alert never shifts the others into its place. */
+.band { grid-row: 1; }
+.alert { grid-row: 2; }
+main { grid-row: 3; }
+.keys { grid-row: 4; }
+
 p, ol { margin: 0; padding: 0; }
 ol { list-style: none; }
 
@@ -88,6 +94,7 @@ button { font: inherit; color: inherit; }
   text-overflow: ellipsis;
 }
 .countdown { font-size: var(--text-xxl); font-weight: 700; line-height: 1; white-space: nowrap; }
+.band-idle .countdown { font-size: var(--text-xl); font-weight: 600; color: var(--muted); }
 
 .band-side { display: flex; align-items: center; gap: 0.875rem; }
 
