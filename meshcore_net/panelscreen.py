@@ -12,8 +12,9 @@ It writes two files:
   - opens Chromium (``chromium`` or ``chromium-browser``) as an app window, maximized, with a
     profile of its own: the panel's tab, signed-in state and chosen callsign never mix with
     anyone's browsing;
-  - on Wayland adds ``--ozone-platform=wayland`` (without it Chromium may try X11 and exit)
-    and ``--enable-wayland-ime``, so the on-screen keyboard can type into the Say box.
+  - on Wayland adds ``--ozone-platform=wayland`` (started from outside the session, Chromium
+    tried X11 and exited). No input-method flag: on the Pi's labwc desktop, Chromium 156 brings
+    up the on-screen keyboard (squeekboard) for the Say box without one, tested both ways.
 
 ``meshcorenet install-panel --remove`` takes both away; ``--print`` shows them.
 """
@@ -82,7 +83,7 @@ fi
 set -- --user-data-dir="$profile" --no-first-run --no-default-browser-check --password-store=basic \\
     --noerrdialogs --hide-crash-restore-bubble --start-maximized --app="$url"
 if [ -n "$WAYLAND_DISPLAY" ]; then
-    set -- --ozone-platform=wayland --enable-wayland-ime "$@"
+    set -- --ozone-platform=wayland "$@"
 fi
 exec "$browser" "$@"
 """
