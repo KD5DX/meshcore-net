@@ -12,6 +12,9 @@ in memory only. A restart clears them, and none of it is ever stored or publishe
   path of each copy heard, taken from the events the engine emits. When the station starts
   they are read once from the outbox, which keeps delivered events 30 days, so a station
   restarted in the middle of a net shows the same roster;
+- **the last hour's paths between nets,** for the map: with no net open the engine records no
+  reception, so the panel resolves each copy it sees heard (``paths.resolve``, against the
+  nodes the station has heard advertise), at most 300;
 - **the outbox's counts,** read at most every 5 seconds. That is the only SQLite query a
   request can cause.
 
@@ -29,8 +32,11 @@ from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 from . import __version__
+from collections import deque
+
 from .checkin import message_id, split_sender
-from .engine import KIND_NAMES, ChannelMessage, Emit, Reply, Send, parse_command
+from .engine import KIND_NAMES, ChannelMessage, Emit, Heard, Reply, Send, parse_command
+from .paths import resolve
 from .schedule import next_occurrence
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -39,6 +45,8 @@ if TYPE_CHECKING:  # pragma: no cover
 FEED_MAX = 200
 PENDING_MAX = 500  # sends waiting for their outcome; every path reports one, so this is only a bound
 COUNTS_EVERY_MS = 5000
+HEARD_KEEP_MS = 60 * 60 * 1000  # the map's paths between nets: the last hour
+HEARD_MAX = 300
 
 
 class NetRecord:
@@ -76,7 +84,8 @@ class NetRecord:
     def row(self, msg: str, station: str, sender: str, at: int) -> dict:
         m = self.messages.get(msg, {})
         return {"msg": msg, "at": at, "station": station, "sender": sender, "text": m.get("text"),
-                "hops": m.get("hops"), "snr": m.get("snr"), "paths": self.receptions.get(msg, [])}
+                "hops": m.get("hops"), "snr": m.get("snr"), "loc": m.get("loc"),
+                "paths": self.receptions.get(msg, [])}
 
 
 class PanelState:
@@ -91,6 +100,8 @@ class PanelState:
         self._net: NetRecord | None = None
         self._counts = (0, 0)
         self._counted_at: int | None = None
+        self._between: deque[dict] = deque(maxlen=HEARD_MAX)  # copies heard with no net open
+        self._between_keys: set[str] = set()
 
     # ---- what the station tells the panel ----------------------------------------------------
 
@@ -108,6 +119,8 @@ class PanelState:
         transmitter: the panel only ever looks)."""
         if isinstance(inp, ChannelMessage):
             self._heard(inp, at)
+        elif isinstance(inp, Heard):
+            self._copy_between_nets(inp, at)
         for a in actions:
             if isinstance(a, Emit):
                 self._event(a)
@@ -128,6 +141,29 @@ class PanelState:
         verb, _ = parse_command(body, bang=True)
         self._add(mid, {"at": at, "dir": "in", "sender": sender, "text": body, "hops": m.hops, "snr": m.snr,
                         "kind": "command" if verb is not None and verb != "QNI" else None})
+
+    def _copy_between_nets(self, h: Heard, at: int) -> None:
+        """A copy of a channel message heard with no net open: the engine records none, so the
+        map's path is resolved here, from where its sender last advertised."""
+        engine = self.station.engine
+        if engine is None or engine.net:
+            return  # during a net the engine records it (net.reception), with the roster
+        path = [p.lower() for p in h.path]
+        key = f"{h.msg.lower()}/{h.hash_size}/{','.join(path)}"
+        if key in self._between_keys:
+            return
+        nodes = engine.known_nodes()
+        line = self._feed.get(h.msg)
+        sender = line.get("sender") if line else None
+        node = max((n for n in nodes if sender and n.name.lower() == sender.lower() and n.position),
+                   key=lambda n: n.last_seen, default=None)
+        start = node.position if node else None
+        if len(self._between) == self._between.maxlen:
+            self._between_keys.discard(self._between[0]["key"])
+        self._between.append({"key": key, "at": at, "msg": h.msg, "sender": sender, "hops": len(path),
+                              "via": resolve(path, nodes, start), "start": list(start) if start else None,
+                              "snr": h.snr})
+        self._between_keys.add(key)
 
     def _sending(self, a: Send | Reply, at: int) -> None:
         if isinstance(a, Send):
@@ -180,6 +216,8 @@ class PanelState:
                                           "closes_at": nxt.closes_at, "until": nxt.until_local},
             "net": self._net_view(),
             "feed": list(self._feed.values()),
+            "heard": [{k: v for k, v in c.items() if k != "key"} for c in self._between
+                      if now - c["at"] < HEARD_KEEP_MS],
             "operators": list(cfg.operators) if cfg else [],
             "emergency_operators": list(cfg.emergency_operators) if cfg and cfg.emergency_operators is not None
             else None,

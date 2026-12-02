@@ -556,6 +556,10 @@ class Engine:
 
     # ---- nodes ------------------------------------------------------------------------------
 
+    def known_nodes(self) -> list[Node]:
+        """Every node the station has heard advertise, as paths.resolve takes them."""
+        return self._nodes()
+
     def _nodes(self) -> list[Node]:
         return [Node(k, n["name"], n["type"], n["lat"], n["lon"], n["last_seen"]) for k, n in self.s["nodes"].items()]
 
