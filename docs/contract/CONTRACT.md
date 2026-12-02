@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.7
+# MeshCoreNet station API: contract v1.8
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -129,6 +129,7 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   "operators": ["KD5DX", "N0CALL"],
   "emergency_operators": ["N0CALL"],
   "ares": false,
+  "ares_coordinators": ["N0CALL"],
   "hidden_stations": [],
   "publish_messages": false,
   "publish_all": ["drill", "emergency"],
@@ -185,6 +186,12 @@ site's content did not load. Keep the copy you have, and never read a 503 as "no
   the number, and each announcement waits until the channel has been quiet for a minute
   (skipped if no quiet minute comes within half the cadence). Without it, they use the
   cadence above.
+- `ares_coordinators` (1.8): the callsigns that may activate an ARES net, by direct message to
+  the station with its passcode (see "ARES nets activated by direct message" below). Officers
+  set the list; on mcarc.org it is the same list as `emergency_operators`, which the site
+  keeps sending for stations before 1.8. It is never empty. A config without it (from a site
+  older than 1.8) keeps ARES nets as before 1.8: opened on the channel or from the console by
+  `emergency_operators`.
 - `wording`: an emergency net's `announce` arrives from 1.4. Without it the station does
   not announce in an emergency net, as before. Every message must fit in 160 bytes with the
   station's `NAME: ` prefix.
@@ -228,7 +235,7 @@ At most **100 events** and **256 KB**. Each event is
 | `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
 | `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
-| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex; only before 1.3, when commands came by direct message: the sender's key), `text` ≤ 500, `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`, from 1.6 `ares-off`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; then `accepted` means it did what was asked, as in `console.command`) |
+| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex: before 1.3, when commands came by direct message, the sender's key; from 1.8, for a direct message, the sender's node, 12 hex), `text` ≤ 500 (a passcode in it is masked: `••••`), `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`, from 1.6 `ares-off`, from 1.8 `activation-only`, `net-control-by-dm`, and for a direct message `stale`, `usage`, `no-passcode`, `locked-out`, `wrong-passcode`, `no-advert`, `not-a-coordinator`, `not-net-control`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; 1.8: `dm` for a direct message; with either, `accepted` means it did what was asked, as in `console.command`) |
 | `net.control` | 1.7: who runs an ARES net from now on. `net` (own; an EmCom exercise or an emergency net), `ncs` (callsign) ≤ 20, `ncs_node?` (12 hex), `by` (callsign) ≤ 20, `by_node?` (12 hex), `why` (`pinned`/`handoff`) |
 | `operator.pinned` | Before 1.3 only (a station from 1.3 never sends it; a site still accepts it): `call`, `key_fp` (hex) |
 | `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, ARES nets turned off (1.6), a net already open or no net open, and `reply` says why) |
@@ -338,6 +345,42 @@ Registration grants nothing. It stores the key, its fingerprint and when it was 
 last asked for. There is no free text. A pending registration expires 7 days after it was
 first made.
 
+## ARES nets activated by direct message (1.8)
+
+With a config that has `ares_coordinators` (and `ares` true), an ARES net (an EmCom exercise
+or an emergency net) opens only when a coordinator activates it, by direct message to the
+station's node:
+
+| Direct message | From | Does |
+|---|---|---|
+| `!net activate <passcode> emergency\|exercise <net control> [minutes] [purpose]` | a coordinator | opens the net (60 minutes unless given), naming its net control |
+| `!net ncs <passcode> <callsign>` | a coordinator | hands the open activated net to another net control |
+| `!net close <passcode>` | a coordinator | closes it |
+| `!net extend <minutes>`, `close`, `stop`, `status`, `rollcall` | the net control | runs it |
+
+- **The passcode** is set on the station (`meshcorenet ares-passcode`) and kept there as a
+  hash; it never reaches the website, and is masked (`••••`) in every event and log line. Five
+  wrong tries from one node lock that node out for 15 minutes.
+- **A coordinator** is a node whose name carries a callsign on `ares_coordinators`. The station
+  must have heard the node's advert, to know its name.
+- **The net control's node** is the one heard node named with that callsign, if there is exactly
+  one; otherwise their first direct message fixes it (`net.control`, `why: "pinned"`). After
+  that, only that node runs the net.
+- A direct message sent more than 10 minutes before it arrives (by its sender's clock), or one
+  already handled, does nothing.
+- Every command is a `command` event (`via: "dm"`, `key_fp` the sender's node), accepted or
+  refused with its reason, and is answered by direct message (refusals at most once a minute
+  per node).
+- On the channel, from the console and from the panel, an ARES net cannot be opened
+  (`activation-only`), and an activated one cannot be extended, closed or stopped
+  (`net-control-by-dm`). Anyone may still ask `status` and `help`, and check in.
+- **What it is worth.** MeshCore encrypts a direct message between the two nodes, with a short
+  message authentication code, so the passcode is a gate, not strong authentication. The node
+  the activation came from is recorded (`activated_node`) for that reason.
+- **Wording (1.8):** `{ncs}` (the net control, else whoever opened the net) and `{purpose}` may
+  appear in any template. A purpose that would not fit in 160 bytes is left out of that
+  message, not the message itself. A station before 1.8 leaves both as written.
+
 ## Fixtures
 
 | File | What it is | What a test must show |
@@ -382,6 +425,15 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.8** (December 2026), all within schema 1:
+- `GET /config` gains `ares_coordinators`. With it, ARES nets are activated by the coordinator's
+  direct message and run by the net control's (see "ARES nets activated by direct message").
+  A station before 1.8 ignores it and keeps the rules before it; a 1.8 station given a config
+  without it does too.
+- `command` gains `via: "dm"`, `key_fp` for a direct message, and new reasons.
+- The wording gains `{ncs}` and `{purpose}`. A site sends them only to stations from 1.8, or a
+  station before it says them as written.
 
 **1.7** (December 2026), all within schema 1:
 - `net.opened` gains `activated_by?`, `activated_node?`, `ncs?`, `ncs_node?` and `purpose?`, on

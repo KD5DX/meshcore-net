@@ -8,7 +8,7 @@ message still does not fit it sends nothing and says so in the log. It never sen
 message that would arrive cut off.
 
 Template variables (design §6.5): ``{net}`` ``{until}`` ``{tag}`` ``{left}`` ``{count}``
-``{url}`` and the lists ``{new}`` (stations new since the last announcement) and
+``{url}``, ``{ncs}`` and ``{purpose}`` (contract 1.8), and the lists ``{new}`` (stations new since the last announcement) and
 ``{calls}`` (the roll). Anything else in braces is left as written.
 """
 
