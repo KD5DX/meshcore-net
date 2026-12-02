@@ -29,6 +29,7 @@ MAX_SAFE_INTEGER = 2**53 - 1
 NET_KINDS = ("scheduled", "open", "drill", "emergency")
 NET_CLOSE_STATUSES = ("closed", "closed_early", "stopped", "missed", "skipped")
 MESSAGE_KINDS = ("checkin", "comment", "bot")
+COMMAND_VIA = ("panel",)
 NODE_TYPES = ("repeater", "room")
 KNOWN_EVENT_TYPES = ("net.opened", "net.changed", "net.message", "net.reception", "net.closed", "node.seen",
                      "command", "operator.pinned", "console.command")
@@ -238,6 +239,7 @@ def _net_message(f: _Fields, station: str) -> None:
     f.object("loc", _member_location, True)
     f.int("hops", min=0, max=64, optional=True)
     f.num("snr", min=-64, max=64, optional=True)
+    f.text("by", **CALL, optional=True)  # 1.5: who typed a bot message on the station's panel
 
 
 def _net_reception(f: _Fields, station: str) -> None:
@@ -298,6 +300,7 @@ def _command(f: _Fields, station: str) -> None:
     f.text("text", max=500, min=0)
     f.flag("accepted")
     f.text("reason", max=200, optional=True)
+    f.one_of("via", COMMAND_VIA, True)  # 1.5: pressed on the station's own panel
 
 
 def _operator_pinned(f: _Fields, station: str) -> None:
