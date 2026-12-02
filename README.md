@@ -85,8 +85,18 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet install-service` | Runs the station at boot (Linux, systemd) |
 | `meshcorenet update` | Upgrades MeshCoreNet from where it came from (GitHub, or its git checkout) and restarts the service |
 | `meshcorenet simulate` | Runs a net with no radio and no website, and prints what would happen |
+| `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept |
 
 `mcnet` is the same command, shorter.
+
+### The station's panel
+
+With `enabled = true` under `[panel]` in `config.toml`, the station serves a page of its own
+at http://127.0.0.1:8765/, for the screen of the computer it runs on: the net and its
+check-ins with their paths, everything said on the channel, and the radio, the website and
+the outbox. It works with the internet down. For now it only shows; it answers only to that
+computer, and it is off unless turned on. A panel that cannot start is logged, and the
+station runs without it.
 
 ## How it is built
 
@@ -109,6 +119,10 @@ meshcore_net/
   runner.py      everything running together
   cli.py         the meshcorenet command
   sim.py         a pretend mesh, for meshcorenet simulate
+  panelstate.py  what the station's panel shows, built from the running station
+  panel.py       the panel's web server, inside the station
+  panel_static/  the panel's page, stylesheet and script
+  demo.py        meshcorenet panel-demo: the panel over a pretend net
 ```
 
 ## Trying it, and developing it
@@ -117,6 +131,7 @@ meshcore_net/
 uv venv && uv pip install -e '.[dev]'
 .venv/bin/meshcorenet simulate          # net #1 (2026-11-23) as v0.2 would run it
 .venv/bin/meshcorenet simulate drill    # a drill commanded on the channel, with answers and a refusal
+.venv/bin/meshcorenet panel-demo        # the panel, at http://127.0.0.1:8766/, over net #1
 .venv/bin/python -m pytest              # the tests
 ```
 

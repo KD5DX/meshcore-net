@@ -16,3 +16,8 @@ tcp_port = 5000
 [auth]
 key = "station.key"   # the station's private key, in this folder. Never share it
 token_env = ""   # the token method instead: the environment variable holding the token
+
+[panel]
+enabled = false   # the station's own page, on this computer's screen: http://127.0.0.1:8765/
+listen = "local"   # local: this computer only
+port = 8765
