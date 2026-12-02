@@ -88,7 +88,8 @@ MINUTES_OPTIONAL = ("open", "exercise", "emergency")
 NO_ANSWER = ("The station has not answered yet. It may still do it: check the band at the top before pressing "
              "again.")
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' https://tile.openstreetmap.org; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
