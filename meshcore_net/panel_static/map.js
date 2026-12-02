@@ -182,7 +182,9 @@
       const t = tone(entry.hops);
       const start = at.get(entry.msg) || null;
       if (start) bounds.push(start);
-      for (const copy of entry.paths || []) count(path(start, copy.via, t, false, bounds));
+      // Each copy's line in the tone of the hops it crossed: a check-in heard direct can also have
+      // come round through two repeaters, and that line is not "direct".
+      for (const copy of entry.paths || []) count(path(start, copy.via, tone((copy.via || []).length), false, bounds));
       if (start) {
         L.marker(start, { icon: dotIcon(t, false), keyboard: true, title: entry.station, riseOnHover: true })
           .bindPopup(popup([entry.station, hopsText(entry.hops), entry.text || ""]))
