@@ -40,3 +40,5 @@ meshcore_net = ["panel_static/*", "panel_static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A test stuck this long prints every thread's stack, so a rare hang explains itself.
+faulthandler_timeout = 60
