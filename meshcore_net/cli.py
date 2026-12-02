@@ -369,9 +369,12 @@ def doctor(args) -> int:
         nxt = next_occurrence(netcfg.occurrences, int(time.time() * 1000))
         say(OK, "net", f"channel {netcfg.channel}, tag {netcfg.checkin_tag}, {len(netcfg.operators)} operator(s)")
         ec = netcfg.emergency_operators
-        say(OK if ec else WARN, "emergency nets",
-            f"limited to {', '.join(ec)}" if ec else
-            "the website sends no emergency net control list (older than contract 1.1): every operator may run one")
+        if not netcfg.ares:
+            say(OK, "ARES nets", "turned off on the website: EmCom exercises and emergency nets are refused")
+        else:
+            say(OK if ec else WARN, "emergency nets",
+                f"limited to {', '.join(ec)}" if ec else
+                "the website sends no emergency net control list (older than contract 1.1): every operator may run one")
         say(OK if nxt else WARN, "schedule",
             f"next: {nxt.title}, {when(nxt.opens_at, netcfg.timezone)}" if nxt else
             "no scheduled net in the next 8 weeks (commanded nets still work)")

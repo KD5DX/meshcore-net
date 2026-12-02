@@ -357,6 +357,7 @@
   const VERB_LABEL = { open: "Open net", exercise: "EmCom exercise", emergency: "Emergency net",
     extend: "Extend", close: "Close", stop: "Stop", status: "Status" };
   const WHEN_IDLE = ["open", "exercise", "emergency"];
+  const ARES = ["exercise", "emergency"]; // hidden while the website has ARES nets off (contract 1.6)
   const WHEN_OPEN = ["extend", "close", "stop"];
   const EXTEND_MINUTES = 15;
   let by = "";
@@ -423,9 +424,10 @@
     const n = state && state.net;
     const open = !!(n && n.open);
     const ready = !!(state && !state.waiting) && !busy;
+    const aresOff = !!(state && state.ares === false);
     for (const verb of [...WHEN_IDLE, ...WHEN_OPEN]) {
       const button = $(`b-${verb}`);
-      button.hidden = open ? !WHEN_OPEN.includes(verb) : !WHEN_IDLE.includes(verb);
+      button.hidden = open ? !WHEN_OPEN.includes(verb) : !WHEN_IDLE.includes(verb) || (aresOff && ARES.includes(verb));
       button.disabled = !ready || !by;
     }
     $("minutes").hidden = open;

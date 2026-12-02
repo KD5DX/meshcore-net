@@ -134,6 +134,21 @@ def test_a_message_the_mesh_delivers_twice_is_one_line_in_the_feed(tmp_path):
     asyncio.run(t())
 
 
+@pytest.mark.parametrize("ares", [False, True, None])
+def test_the_state_says_whether_ares_nets_are_on(tmp_path, ares):
+    async def t():
+        site = FakeSite()
+        if ares is not None:  # None: a website older than contract 1.6 sends no field
+            site.config_body["ares"] = ares
+        st = make(tmp_path, Clock(), site=site)
+        panel = with_panel(st)
+        tasks = await st.start()
+        await until(lambda: st.engine is not None)
+        assert panel.snapshot(int(T0 * 1000))["ares"] is (ares is not False)
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
 def test_the_feed_keeps_the_last_200_lines(tmp_path):
     st = make(tmp_path, Clock())
     panel = PanelState(st)

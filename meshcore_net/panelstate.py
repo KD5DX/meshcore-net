@@ -221,6 +221,7 @@ class PanelState:
             "operators": list(cfg.operators) if cfg else [],
             "emergency_operators": list(cfg.emergency_operators) if cfg and cfg.emergency_operators is not None
             else None,
+            "ares": cfg.ares if cfg else True,  # contract 1.6: false hides the exercise and emergency buttons
         }
 
     def etag(self, body: str) -> str:
