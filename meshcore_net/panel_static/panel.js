@@ -546,6 +546,7 @@
     pickers();
     sayCount();
     tick();
+    mapCall("update");
   }
 
   function tick() {
@@ -586,7 +587,20 @@
 
   // ---- the keys ----------------------------------------------------------------------------
 
-  const TABS = ["net", "channel", "station"];
+  const TABS = ["net", "channel", "map", "station"];
+
+  /** The map is its own script (map.js): anything wrong there costs the map, nothing else. */
+  function mapCall(what) {
+    if ($("tab-map").hidden || !state) return;
+    try {
+      if (window.panelMap) window.panelMap[what](state);
+      else throw new Error("map.js did not load");
+    } catch (e) {
+      const s = $("map-status");
+      s.textContent = "The map is unavailable here. The Net and Channel tabs have everything it would show.";
+      s.hidden = false;
+    }
+  }
 
   function show(name) {
     for (const t of TABS) {
@@ -595,6 +609,7 @@
       $(`tab-${t}`).hidden = !on;
     }
     $("main").scrollTop = 0;
+    if (name === "map") mapCall("show");
     try { localStorage.setItem("panel-tab", name); } catch (e) { /* private mode */ }
   }
 
