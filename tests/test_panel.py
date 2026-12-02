@@ -930,3 +930,72 @@ def test_a_device_on_the_wifi_that_has_not_signed_in_cannot_press_anything(tmp_p
         await finish(st, tasks)
         return got
     assert asyncio.run(t()) == [401, 401]
+
+
+# ---- the map's data ------------------------------------------------------------------------------
+
+def test_each_check_in_carries_where_it_was_sent_from(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        panel = with_panel(st)
+        tasks = await st.start()
+        drill(st, 30)
+        await until(lambda: st.engine.net is not None)
+        st.put(ChannelMessage("AI5KC James: AI5KC James EL09oj #MCARCNET", int(T0) + 30, 2, 9.0))
+        await until(lambda: panel.snapshot(st.now_ms())["net"]["roster"])
+        loc = panel.snapshot(st.now_ms())["net"]["roster"][0]["loc"]
+        await finish(st, tasks)
+        return loc
+    loc = asyncio.run(t())
+    assert loc and 29 < loc["lat"] < 30 and -99.1 < loc["lon"] < -98  # EL09oj, from the grid in the text
+
+
+def test_between_nets_the_map_keeps_the_last_hours_paths_resolved_from_where_the_sender_advertised(tmp_path):
+    async def t():
+        clock = Clock()
+        st = make(tmp_path, clock)
+        panel = with_panel(st)
+        tasks = await st.start()
+        st.put(Advert(REPEATER_KEY, "KJ5HST Repeater", "repeater", 29.505, -98.915))
+        st.put(Advert("6b" + "22" * 31, "W5XYZ Sam", "companion", 29.40, -98.80))
+        st.put(ChannelMessage("W5XYZ Sam: anyone on?", int(T0), 1, 9.0))
+        mid = message_id(int(T0), "W5XYZ Sam: anyone on?")
+        st.put(Heard(mid, 2, ("a5f0",), 9.0, -90))
+        st.put(Heard(mid, 2, ("a5f0",), 9.0, -90))  # the same copy twice: one path
+        await until(lambda: panel.snapshot(st.now_ms())["heard"])
+        await asyncio.sleep(0.05)
+        [copy] = panel.snapshot(st.now_ms())["heard"]
+        assert copy["sender"] == "W5XYZ Sam" and copy["start"] == [29.40, -98.80] and copy["hops"] == 1
+        assert copy["via"][0]["name"] == "KJ5HST Repeater" and copy["via"][0]["lat"] == 29.505
+        clock.t += 61 * 60
+        assert panel.snapshot(st.now_ms())["heard"] == []  # an hour later
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_during_a_net_its_copies_are_the_nets_not_the_between_nets_map(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        panel = with_panel(st)
+        tasks = await st.start()
+        drill(st, 30)
+        await until(lambda: st.engine.net is not None)
+        checkin(st, "AI5KC", int(T0) + 30)
+        await until(lambda: panel.snapshot(st.now_ms())["net"]["roster"][0]["paths"] if
+                    panel.snapshot(st.now_ms())["net"]["roster"] else False)
+        assert panel.snapshot(st.now_ms())["heard"] == []
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
+def test_the_between_nets_map_keeps_at_most_300_copies(tmp_path):
+    from meshcore_net.panelstate import HEARD_MAX
+    from meshcore_net.engine import Engine
+    from meshcore_net.netconfig import NetConfig, example_json
+    st = make(tmp_path, Clock())
+    panel = PanelState(st)
+    st.engine = Engine("kd5dx-test", NetConfig.parse(example_json([])), now=int(T0 * 1000))
+    for i in range(HEARD_MAX + 20):
+        panel.observe(Heard(f"{i:016x}", 1, (f"{i % 256:02x}",), 5.0, -90), [], int(T0 * 1000))
+    heard = panel.snapshot(int(T0 * 1000))["heard"]
+    assert len(heard) == HEARD_MAX and heard[0]["msg"] == f"{20:016x}"
