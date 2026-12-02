@@ -18,20 +18,38 @@ reports it to the club's website as it happens.
   net; the contract calls it a `drill`.
 - **Commands go on the net channel too**, starting with `!net`:
   - anyone may ask: `!net help`, `!net status`, `!net rollcall`;
-  - a member runs a net: `!net open`, `!net exercise` or `!net emergency` (`[minutes]`),
-    `!net extend <min>`, `!net close`, `!net stop`. `!net drill` still opens an exercise.
+  - a member runs a net: `!net open [minutes]`, `!net extend <min>`, `!net close`,
+    `!net stop`;
   - During an emergency net or an exercise, `help` and `status` say so first, to everyone:
     the net runs under emergency protocols, and whoever needs help says what, where and how
     many.
 
   The station reads the callsign from the sender's node name, so a member's node name must
-  include their callsign. The website lists the members, and an emergency net (to open it,
-  and to extend, close or stop it) takes a callsign on its emergency net control list.
-  Anyone holding the channel's key can name a node anything, so on a private club channel
+  include their callsign. The website lists the members. Anyone holding the channel's key can name a node anything, so on a private club channel
   this is the trust the channel already has; every command reaches the website with the
-  name it came from. A direct message to the station gets only a pointer to the channel.
-- **Or from the club's website:** officers who can edit the website get a net console there
-  with the same commands. The station asks the website for them every 10 seconds and runs
+  name it came from. A direct message to the station gets only a pointer to the channel,
+  except in an ARES net (below).
+- **ARES nets** (an EmCom exercise or an emergency net) are off unless the club's website turns
+  them on (contract 1.6). Activating an ARES net is the Emergency Coordinator's call, so then
+  only a coordinator the website lists opens one, by direct message to the station's node, with
+  a passcode set on the station (`meshcorenet ares-passcode`):
+  `!net activate <passcode> emergency|exercise <net control callsign> [minutes] [purpose]`.
+  - The net control it names runs the net by direct message (`!net extend <min>`, `close`,
+    `stop`, `status`, `rollcall`), from one node: the one heard with that callsign, or the one
+    their first direct message comes from. The coordinator can hand it over
+    (`!net ncs <passcode> <callsign>`) or close it (`!net close <passcode>`).
+  - Nobody opens one, or runs an activated one, on the channel, from the website's console or
+    from the panel. Anyone may still check in and ask `status` and `help`.
+  - The passcode is kept on the station as a hash and masked (`••••`) in every event and log
+    line. Five wrong tries from one node lock it out for 15 minutes, and a message more than 10
+    minutes old does nothing. A MeshCore direct message carries only a short authentication
+    code, so the passcode is a gate, not strong authentication: the node each command came from
+    is recorded too.
+  - The website records who activated the net, from which node, the net control, the purpose
+    and each handover (contract 1.7). Nothing here claims to follow any county's ARES SOP:
+    each Emergency Coordinator writes their own. At mcarc.org ARES nets are off.
+- **Or from the club's website:** net control gets a net console there (for people who can edit
+  the website) with the same commands, except that it never opens an ARES net. The station asks the website for them every 10 seconds and runs
   each one exactly as it would a command on the channel; a command not picked up within 2
   minutes expires.
 - **It keeps going.** With the internet down it runs from its cached schedule and delivers
@@ -86,6 +104,7 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet update` | Upgrades MeshCoreNet from where it came from (GitHub, or its git checkout) and restarts the service |
 | `meshcorenet simulate` | Runs a net with no radio and no website, and prints what would happen |
 | `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept. `--lan` opens it to the Wi-Fi too, with a PIN made up and printed |
+| `meshcorenet ares-passcode` | Sets the passcode the club's Emergency Coordinator activates ARES nets with, by direct message. Kept as a hash; a new one replaces it at once |
 | `meshcorenet panel-pin` | Sets the PIN that phones and computers on the home Wi-Fi sign in to the panel with. A new PIN signs every device out |
 | `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it. `--remove` takes it away |
 
@@ -100,9 +119,10 @@ the outbox. It works with the internet down. It is off unless turned on, and ans
 that computer unless told otherwise (below). A panel that cannot start is logged, and the
 station runs without it.
 
-It also runs the net: open a net, an EmCom exercise or an emergency net, extend, close, stop
-and status, and Say on the channel as the station. Whoever presses chooses their callsign,
-which must be on the website's net control list (and its emergency list for an emergency net);
+It also runs the net: open a net, extend, close, stop and status, and Say on the channel as
+the station. An activated ARES net is shown, with who activated it and its net control, but is
+not run from the panel. Whoever presses chooses their callsign,
+which must be on the website's net control list;
 the station decides every press as it decides the website console's, runs each one once, and
 answers on the panel, never on the air. The website sees each press as a `command` with
 `via: "panel"`, and a Say during a net as part of its record with who typed it.
