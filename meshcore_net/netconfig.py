@@ -79,6 +79,10 @@ class NetConfig:
     # (contract 1.6). False: the station refuses to open them. True from a website older than
     # 1.6, which sends no such field: those nets are allowed, as they were before.
     ares: bool = True
+    # The callsigns that may activate an ARES net by direct message, with the station's
+    # passcode (contract 1.8). None from a website older than 1.8: ARES nets are then opened
+    # as before 1.8, on the channel and from the console by the emergency list.
+    ares_coordinators: tuple[str, ...] | None = None
 
     @property
     def node_name(self) -> str:
@@ -139,6 +143,7 @@ class NetConfig:
             station=r.get("station", str) if "station" in r.obj else None,
             publish_all=_publish_all(r),
             ares=r.get("ares", bool) if "ares" in r.obj else True,
+            ares_coordinators=_ares_coordinators(r),
         )
 
 
@@ -164,6 +169,16 @@ def _emergency_operators(r: _Reader) -> tuple[str, ...] | None:
     calls = tuple(c.upper() for c in _strings(r.get("emergency_operators", list), "config.emergency_operators"))
     if not calls:
         raise ConfigError("config.emergency_operators: must name at least one callsign")
+    return calls
+
+
+def _ares_coordinators(r: _Reader) -> tuple[str, ...] | None:
+    """Optional (added in contract 1.8); when given, at least one callsign."""
+    if "ares_coordinators" not in r.obj:
+        return None
+    calls = tuple(c.upper() for c in _strings(r.get("ares_coordinators", list), "config.ares_coordinators"))
+    if not calls:
+        raise ConfigError("config.ares_coordinators: must name at least one callsign")
     return calls
 
 

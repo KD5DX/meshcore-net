@@ -93,11 +93,25 @@ NOT_EMERGENCY_CONTROL = "not-emergency-control"  # a ``command`` event's reason 
 EMERGENCY_ONLY = "Emergency nets are limited to the club's emergency net control list."
 ARES_OFF = "ares-off"  # a ``command`` event's reason (contract 1.6)
 ARES_OFF_TEXT = "ARES nets are turned off for this station."
+# With a website from contract 1.8, an ARES net opens only on the Emergency Coordinator's
+# direct message, and its net control runs it by direct message too.
+ACTIVATION_ONLY = "activation-only"
+ACTIVATION_ONLY_TEXT = "ARES nets are activated by the Emergency Coordinator, by direct message to the station."
+BY_DM = "net-control-by-dm"
+BY_DM_TEXT = "This net is run by its net control by direct message."
 REFUSED = {
     NOT_AN_OPERATOR: "Not authorized: your node name must include a member's callsign.",
     NOT_EMERGENCY_CONTROL: EMERGENCY_ONLY,
     ARES_OFF: ARES_OFF_TEXT,
+    ACTIVATION_ONLY: ACTIVATION_ONLY_TEXT,
+    BY_DM: BY_DM_TEXT,
 }
+DM_FRESH = 10 * MINUTE  # a coordinator's or net control's direct message older than this does nothing
+DMS_KEEP = 200  # direct messages remembered, so one the mesh delivers twice runs once
+PURPOSE_MAX = 100
+ACTIVATE_USAGE = "Usage: !net activate <passcode> emergency|exercise <net control callsign> [minutes] [purpose]"
+STALE_TEXT = "That message is more than 10 minutes old, or your radio's clock is wrong: send it again."
+NET_CONTROL_VERBS = ("EXTEND", "CLOSE", "STOP", "STATUS", "ROLLCALL", "ROSTER")
 
 
 # ---- inputs ---------------------------------------------------------------------------------
@@ -276,6 +290,15 @@ def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | N
     return ("DRILL" if verb == "EXERCISE" else verb), parts[2] if len(parts) > 2 else None
 
 
+def _dm_command(text: str) -> tuple[str | None, list[str]]:
+    """``!net activate •••• emergency KJ5HST 90 Flooding`` → ("ACTIVATE", ["••••", "emergency", ...]).
+    Only ``!net`` starts one."""
+    parts = (text or "").strip().strip(QUOTES).split()
+    if len(parts) < 2 or parts[0].upper() != "!NET":
+        return None, []
+    return parts[1].upper(), parts[2:]
+
+
 def _minutes(arg: str | None, default: int | None) -> int | None:
     if arg is None:
         return default
@@ -296,7 +319,8 @@ class Engine:
             # "pins" is no longer used (contract 1.3); it stays so that older code still loads this state.
             self.s: dict[str, Any] = {"v": STATE_VERSION, "since": now, "handled": {}, "orphans": [], "pins": {},
                                       "nodes": {}, "published": {}, "net": None, "console": [], "commands": [],
-                                      "answered": {}, "answers": [], "busy": False, "panel": [], "says": []}
+                                      "answered": {}, "answers": [], "busy": False, "panel": [], "says": [],
+                                      "dms": []}
         else:
             if state.get("v") != STATE_VERSION:
                 raise ValueError(f"engine state version {state.get('v')!r} is not {STATE_VERSION}")
@@ -308,6 +332,7 @@ class Engine:
             self.s.setdefault("busy", False)
             self.s.setdefault("panel", [])  # state saved before the panel had controls
             self.s.setdefault("says", [])
+            self.s.setdefault("dms", [])  # state saved before direct messages were commands again
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -452,6 +477,9 @@ class Engine:
             data.update(net_slug=net["net_slug"], date=net["date"])
         if net["opened_by"]:
             data["opened_by"] = net["opened_by"]
+        for k in ("activated_by", "activated_node", "ncs", "ncs_node", "purpose"):  # contract 1.7
+            if net.get(k):
+                data[k] = net[k]
         late = now - net["opens_at"]
         out: list[Action] = [Emit("net.opened", now, data)]
         if late > MINUTE:
@@ -502,8 +530,11 @@ class Engine:
             return []
         values = {"net": net["title"], "until": net["until"], "tag": self.config.checkin_tag,
                   "url": self.config.live_url, "left": max(0, round((net["closes_at"] - now) / MINUTE)),
-                  "count": len(self._visible(net["checkins"]))}
+                  "count": len(self._visible(net["checkins"])),
+                  "ncs": net.get("ncs") or net.get("opened_by") or "", "purpose": net.get("purpose") or ""}
         text = render(template, values, sender=self.node_name, lists=lists)
+        if text is None and values["purpose"]:  # a long purpose must not cost the message itself
+            text = render(template, {**values, "purpose": ""}, sender=self.node_name, lists=lists)
         if text is None:
             return [Log("error", f"net {net['id']}: a message would not fit in 160 bytes even shortened, "
                                  f"so it was not sent: {template!r}")]
@@ -602,7 +633,159 @@ class Engine:
     # ---- commands ---------------------------------------------------------------------------
 
     def _direct(self, dm: DirectMessage, now: int) -> list[Action]:
-        """A direct message is not a command (contract 1.3). Its sender is pointed to the
+        """A direct message. With a website from contract 1.8: the Emergency Coordinator's command
+        (it carries the passcode, checked and masked by ``aresgate``), or the net control's
+        command for the activated ARES net that is open. Anything else, and everything from an
+        older website, is not a command: the sender is pointed to the channel (contract 1.3)."""
+        if self.config.ares_coordinators is None:
+            return self._dm_pointer(dm, now)
+        verb, rest = _dm_command(dm.text)
+        net = self.net
+        coordinator = dm.passcode is not None
+        for_net_control = verb in NET_CONTROL_VERBS and net is not None and bool(net.get("activated_by"))
+        if verb is None or not (coordinator or for_net_control or verb in ("ACTIVATE", "NCS")):
+            return self._dm_pointer(dm, now)
+        key = dm.key.lower()
+        mid = f"{key}:{dm.at}:{dm.text}"
+        if mid in self.s["dms"]:
+            return []  # the mesh delivered it twice
+        self.s["dms"] = (self.s["dms"] + [mid])[-DMS_KEEP:]
+        stale = dm.at is None or now - dm.at > DM_FRESH
+        if coordinator or verb in ("ACTIVATE", "NCS"):
+            return self._coordinator_dm(dm, key, verb, rest, stale, now)
+        return self._net_control_dm(dm, key, verb, rest, stale, now)
+
+    def _dm_answer(self, key: str, text: str, now: int, *, refusal: bool) -> list[Action]:
+        """Answer a direct message by direct message. Refusals at most once a minute per node."""
+        if refusal:
+            if not self._due(f"dmr:{key}", now):
+                return []
+            self.s["answered"][f"dmr:{key}"] = now
+        return [Reply(key, text[:150])]
+
+    def _dm_event(self, call: str, key: str, text: str, accepted: bool, reason: str | None, now: int) -> Emit:
+        return Emit("command", now, {"from_call": call[:20], "key_fp": key, "text": text[:500],
+                                     "accepted": accepted, "reason": reason, "via": "dm"})
+
+    def _unique_node(self, call: str) -> str | None:
+        """The one node heard whose name carries ``call``, as 12 hex; None if none or several."""
+        found = {n.key[:12] for n in self._nodes() if operator_call(n.name, (call,)) is not None}
+        return found.pop() if len(found) == 1 else None
+
+    def _coordinator_dm(self, dm: DirectMessage, key: str, verb: str, rest: list[str], stale: bool,
+                        now: int) -> list[Action]:
+        """``!net activate``, ``!net ncs`` or ``!net close`` from the Emergency Coordinator."""
+        node = self._node_keyed(key)
+        who = operator_call(node.name, self.config.ares_coordinators) if node else None
+        call = who or (node.name if node and node.name else key)
+        refusal = None
+        if not self.config.ares:
+            refusal = (ARES_OFF, ARES_OFF_TEXT)
+        elif stale:
+            refusal = ("stale", STALE_TEXT)
+        elif dm.passcode is None:
+            refusal = ("usage", ACTIVATE_USAGE)
+        elif dm.passcode == "unset":
+            refusal = ("no-passcode", "No ARES passcode is set on this station.")
+        elif dm.passcode == "locked":
+            refusal = ("locked-out", f"Too many wrong passcodes from your node: try again in "
+                                     f"{max(1, -(-dm.wait_s // 60))} min.")
+        elif dm.passcode != "ok":
+            refusal = ("wrong-passcode", "Wrong passcode.")
+        elif node is None:
+            refusal = ("no-advert", "The station has not heard your node's advert: send one, then try again.")
+        elif who is None:
+            refusal = ("not-a-coordinator", "Your node's name must include a coordinator's callsign.")
+        if refusal:
+            return [self._dm_event(call, key, dm.text, False, refusal[0], now),
+                    Log("warning", f"refused {dm.text!r} by direct message from {key} ({call}): {refusal[0]}")
+                    ] + self._dm_answer(key, refusal[1], now, refusal=True)
+        net = self.net
+        actions: list[Action] = []
+        if verb == "ACTIVATE":
+            actions, reply, done = self._activate(who, key, rest, now)
+        elif verb == "NCS":
+            calls = callsigns(rest[1]) if len(rest) > 1 else []
+            if not net or not net.get("activated_by"):
+                reply, done = "No activated net is open.", False
+            elif len(calls) != 1 or calls[0] != rest[1].upper():
+                reply, done = "Usage: !net ncs <passcode> <net control callsign>", False
+            else:
+                net["ncs"], net["ncs_node"] = calls[0], self._unique_node(calls[0])
+                actions = [Emit("net.control", now, {"net": net["id"], "ncs": net["ncs"], "ncs_node": net["ncs_node"],
+                                                     "by": who, "by_node": key, "why": "handoff"})]
+                reply, done = f"Net control is now {net['ncs']}" + (
+                    f", node {net['ncs_node']}." if net["ncs_node"] else ": their first direct message fixes their node."), True
+        elif verb == "CLOSE":
+            if not net or not net.get("activated_by"):
+                reply, done = "No activated net is open.", False
+            else:
+                actions, reply, done = self._close(now, "closed_early"), "Closed.", True
+        else:
+            reply, done = ACTIVATE_USAGE, False
+        return ([self._dm_event(who, key, dm.text, done, None, now),
+                 Log("info", f"{dm.text!r} by direct message from {who} ({key}): {reply}")]
+                + actions + self._dm_answer(key, reply, now, refusal=not done))
+
+    def _activate(self, ec: str, key: str, rest: list[str], now: int) -> tuple[list[Action], str, bool]:
+        """Open the ARES net the coordinator activates: ``rest`` is ``•••• kind call [minutes] [purpose]``."""
+        if len(rest) < 3:
+            return [], ACTIVATE_USAGE, False
+        kind = {"emergency": "emergency", "exercise": "drill", "drill": "drill"}.get(rest[1].lower())
+        calls = callsigns(rest[2])
+        if kind is None or len(calls) != 1 or calls[0] != rest[2].upper():
+            return [], ACTIVATE_USAGE, False
+        tail = rest[3:]
+        minutes = DEFAULT_MINUTES
+        if tail and tail[0].isdigit():
+            minutes = _minutes(tail[0], DEFAULT_MINUTES)
+            tail = tail[1:]
+        if minutes is None:
+            return [], ACTIVATE_USAGE, False
+        if self.net:
+            return [], f"Already open: {self.net['title']} until {self.net['until']}.", False
+        ncs = calls[0]
+        closes = now + minutes * MINUTE
+        until = format_until(closes, self.config.timezone)
+        net = self._new_net(schedule.net_id(self.station, now), kind, self._title(now), now, closes, now,
+                            until=until, opened_by=ec)
+        net.update(activated_by=ec, activated_node=key, ncs=ncs, ncs_node=self._unique_node(ncs),
+                   purpose=" ".join(tail)[:PURPOSE_MAX] or None)
+        actions = self._open(net, now)
+        reply = f"{KIND_NAMES[kind]} open until {until}. Net control {ncs}" + (
+            f", node {net['ncs_node']}." if net["ncs_node"] else ": their first direct message fixes their node.")
+        return actions, reply, True
+
+    def _net_control_dm(self, dm: DirectMessage, key: str, verb: str, rest: list[str], stale: bool,
+                        now: int) -> list[Action]:
+        """The net control's command for the activated net that is open. Their first direct
+        message fixes their node (``net.control`` pinned); after that only that node may."""
+        net = self.net
+        node = self._node_keyed(key)
+        call = net["ncs"]
+        refusal = None
+        if stale:
+            refusal = ("stale", STALE_TEXT)
+        elif net.get("ncs_node") and key != net["ncs_node"]:
+            refusal = ("not-net-control", "Only the net control may run this net by direct message.")
+        elif not net.get("ncs_node") and (node is None or operator_call(node.name, (call,)) is None):
+            refusal = ("not-net-control", "Only the net control may run this net by direct message.")
+        if refusal:
+            who = node.name if node and node.name else key
+            return [self._dm_event(who, key, dm.text, False, refusal[0], now)] + self._dm_answer(
+                key, refusal[1], now, refusal=True)
+        out: list[Action] = []
+        if not net.get("ncs_node"):
+            net["ncs_node"] = key
+            out.append(Emit("net.control", now, {"net": net["id"], "ncs": call, "ncs_node": key, "by": call,
+                                                 "by_node": key, "why": "pinned"}))
+        actions, replies, done = self._command(verb, rest[0] if rest else None, call, now)
+        out.append(self._dm_event(call, key, dm.text, done, None, now))
+        answers = [a for r in (replies or ["Done."]) for a in self._dm_answer(key, r, now, refusal=False)]
+        return out + actions + answers
+
+    def _dm_pointer(self, dm: DirectMessage, now: int) -> list[Action]:
+        """A direct message that is not a command (contract 1.3). Its sender is pointed to the
         channel, at most once every 10 minutes."""
         key = dm.key.lower()
         if not self._due(f"dm:{key}", now, DM_POINTER_COOLDOWN):
@@ -625,8 +808,8 @@ class Engine:
         if verb in CONTROL:
             if call is None:
                 reason = NOT_AN_OPERATOR
-            elif self._ares_refused(verb):
-                reason = ARES_OFF
+            elif self._ares_refusal(verb):
+                reason = self._ares_refusal(verb)
             elif self._emergency_refused(verb, call):
                 reason = NOT_EMERGENCY_CONTROL
         out: list[Action] = [Emit("command", now, {"from_call": who[:20], "text": body[:500],
@@ -749,7 +932,7 @@ class Engine:
 
     def _commands_help(self) -> str:
         """The member's list of commands: without the ARES verbs when ARES nets are off."""
-        return HELP if self.config.ares else HELP_NO_ARES
+        return HELP if self.config.ares and self.config.ares_coordinators is None else HELP_NO_ARES
 
     def _status(self, now: int, *, visible: bool = False) -> str:
         """``status``'s answer. On the channel (``visible``) the hidden stations are not counted,
@@ -775,8 +958,8 @@ class Engine:
         verb, arg = parse_command(cmd.text)
         if verb is None:
             actions, replies, done = [], [f"Not a command: {cmd.text[:60]!r}. {self._commands_help()}"], False
-        elif self._ares_refused(verb):
-            actions, replies, done = [], [ARES_OFF_TEXT], False
+        elif self._ares_refusal(verb):
+            actions, replies, done = [], [REFUSED[self._ares_refusal(verb)]], False
         elif self._emergency_refused(verb, by):
             actions, replies, done = [], [EMERGENCY_ONLY], False
         else:
@@ -817,8 +1000,9 @@ class Engine:
             reason, replies, done = NOT_AN_OPERATOR, [self._not_operator(by)], False
         elif verb not in PANEL_VERBS:
             replies, done = [f"Not a panel command: {cmd.text[:60]!r}."], False
-        elif self._ares_refused(verb):
-            reason, replies, done = ARES_OFF, [ARES_OFF_TEXT], False
+        elif self._ares_refusal(verb):
+            reason = self._ares_refusal(verb)
+            replies, done = [REFUSED[reason]], False
         elif self._emergency_refused(verb, by):
             reason, replies, done = NOT_EMERGENCY_CONTROL, [EMERGENCY_ONLY], False
         elif verb in OPENING and self.health.radio != "ok":
@@ -872,11 +1056,24 @@ class Engine:
         return [Send(text, ts, record=record), Log("info", f"panel say from {by} ({where}): {text!r}"),
                 self._panel_answer(say.req_id, "On its way to the channel.", True)]
 
-    def _ares_refused(self, verb: str | None) -> bool:
-        """Whether this command opens an ARES net (an EmCom exercise or an emergency net) while
-        the website has ARES nets turned off (contract 1.6). Only opening is refused: a net of
-        those kinds that is already open runs to its end, and may be extended, closed or stopped."""
-        return not self.config.ares and verb in ARES_VERBS
+    def _ares_refusal(self, verb: str | None) -> str | None:
+        """Why a command on the channel, from the console or from the panel is refused for ARES
+        reasons, or None:
+        - ``ares-off`` (1.6): it opens an ARES net (an EmCom exercise or an emergency net) while
+          the website has them off. A net of those kinds already open runs to its end.
+        - ``activation-only`` (1.8): it opens an ARES net, which only the Emergency
+          Coordinator's direct message does.
+        - ``net-control-by-dm`` (1.8): it extends, closes or stops an activated net, which its
+          net control does by direct message (and the coordinator can close)."""
+        if verb in ARES_VERBS:
+            if not self.config.ares:
+                return ARES_OFF
+            if self.config.ares_coordinators is not None:
+                return ACTIVATION_ONLY
+        net = self.net
+        if verb in ("EXTEND", "CLOSE", "STOP") and net is not None and net.get("activated_by"):
+            return BY_DM
+        return None
 
     def _emergency_refused(self, verb: str, call: str) -> bool:
         """Whether the emergency net control list refuses this command: opening an emergency

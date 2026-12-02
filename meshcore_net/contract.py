@@ -29,10 +29,12 @@ MAX_SAFE_INTEGER = 2**53 - 1
 NET_KINDS = ("scheduled", "open", "drill", "emergency")
 NET_CLOSE_STATUSES = ("closed", "closed_early", "stopped", "missed", "skipped")
 MESSAGE_KINDS = ("checkin", "comment", "bot")
-COMMAND_VIA = ("panel",)
+COMMAND_VIA = ("panel", "dm")  # 1.5: the station's own panel; 1.8: a direct message
 NODE_TYPES = ("repeater", "room")
 KNOWN_EVENT_TYPES = ("net.opened", "net.changed", "net.message", "net.reception", "net.closed", "node.seen",
-                     "command", "operator.pinned", "console.command")
+                     "command", "operator.pinned", "console.command", "net.control")
+ARES_KINDS = ("drill", "emergency")
+NET_CONTROL_WHY = ("pinned", "handoff")
 
 # The website's patterns, written for fullmatch, with ASCII digits (\d in Python is Unicode).
 STATION_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -221,6 +223,25 @@ def _net_opened(f: _Fields, station: str) -> None:
     if opens is not None and closes is not None and closes <= opens:
         f.fail("closes_at", "must be after opens_at")
     f.text("opened_by", **CALL, optional=True)
+    # An Emergency Coordinator's activation (contract 1.7): an ARES net only.
+    activation = [f.text("activated_by", **CALL, optional=True), _node(f, "activated_node"),
+                  f.text("ncs", **CALL, optional=True), _node(f, "ncs_node"), f.text("purpose", max=100, optional=True)]
+    if kind is not None and kind not in ARES_KINDS and any(v is not None for v in activation):
+        f.fail("activated_by", "an activation is only for an EmCom exercise (drill) or an emergency net")
+
+
+def _node(f: _Fields, key: str, optional: bool = True) -> str | None:
+    """A node: the first 6 bytes of its public key, 12 hex, as node.seen sends it."""
+    return f.text(key, max=12, min=12, pattern=HEX, lower=True, optional=optional)
+
+
+def _net_control(f: _Fields, station: str) -> None:
+    _own_net(f, station)
+    f.text("ncs", **CALL)
+    _node(f, "ncs_node")
+    f.text("by", **CALL)
+    _node(f, "by_node")
+    f.one_of("why", NET_CONTROL_WHY)
 
 
 def _net_changed(f: _Fields, station: str) -> None:
@@ -326,6 +347,7 @@ READERS: dict[str, Callable[[_Fields, str], None]] = {
     "command": _command,
     "operator.pinned": _operator_pinned,
     "console.command": _console_command,
+    "net.control": _net_control,
 }
 
 
