@@ -92,11 +92,11 @@ def run_script(tmp_path, port: int, *, wayland: bool, wait_s: int = 5) -> list[s
     return called.read_text().splitlines()
 
 
-def test_on_wayland_it_opens_the_panel_in_its_own_profile_with_the_keyboards_flag(tmp_path, panel_server):
+def test_on_wayland_it_opens_the_panel_in_its_own_profile_on_wayland(tmp_path, panel_server):
     args = run_script(tmp_path, panel_server, wayland=True)
     assert f"--app=http://127.0.0.1:{panel_server}/" in args
     assert f"--user-data-dir={profile_path()}" in args
-    assert args[:2] == ["--ozone-platform=wayland", "--enable-wayland-ime"]
+    assert args[0] == "--ozone-platform=wayland" and "--enable-wayland-ime" not in args
     assert "--hide-crash-restore-bubble" in args and "--start-maximized" in args
 
 
