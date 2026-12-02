@@ -999,3 +999,11 @@ def test_the_between_nets_map_keeps_at_most_300_copies(tmp_path):
         panel.observe(Heard(f"{i:016x}", 1, (f"{i % 256:02x}",), 5.0, -90), [], int(T0 * 1000))
     heard = panel.snapshot(int(T0 * 1000))["heard"]
     assert len(heard) == HEARD_MAX and heard[0]["msg"] == f"{20:016x}"
+
+
+def test_the_csp_lets_the_map_fetch_street_tiles_from_openstreetmap_and_nothing_else():
+    from meshcore_net.panel import HEADERS
+    rules = dict(r.strip().split(" ", 1) for r in HEADERS["Content-Security-Policy"].split(";"))
+    assert rules["default-src"] == "'self'"
+    assert rules["img-src"] == "'self' https://tile.openstreetmap.org"
+    assert "script-src" not in rules and "style-src" not in rules  # still only the panel's own files
