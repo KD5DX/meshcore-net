@@ -87,6 +87,7 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet simulate` | Runs a net with no radio and no website, and prints what would happen |
 | `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept. `--lan` opens it to the Wi-Fi too, with a PIN made up and printed |
 | `meshcorenet panel-pin` | Sets the PIN that phones and computers on the home Wi-Fi sign in to the panel with. A new PIN signs every device out |
+| `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it. `--remove` takes it away |
 
 `mcnet` is the same command, shorter.
 

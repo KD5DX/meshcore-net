@@ -11,6 +11,7 @@
     meshcorenet simulate         run a net with no radio and no website
     meshcorenet panel-demo       the station's panel, showing a pretend net
     meshcorenet panel-pin        set the PIN other devices sign in to the station's panel with
+    meshcorenet install-panel    open the station's panel on this computer's screen at login
 
 Everything lives in one folder: ``~/.config/meshcorenet`` unless ``--home`` or
 ``MESHCORENET_HOME`` says otherwise.
@@ -732,6 +733,29 @@ def panel_pin(args: argparse.Namespace) -> int:
     return 0
 
 
+def install_panel(args: argparse.Namespace) -> int:
+    from .panelscreen import SCRIPT_NAME, desktop_path, desktop_text, install, remove, script_text
+
+    cfg = load_config(args)
+    script = cfg.home / SCRIPT_NAME
+    if args.remove:
+        gone = remove(cfg.home)
+        print("Removed " + " and ".join(str(p) for p in gone) + "." if gone else "Nothing to remove.")
+        return 0
+    if args.print:
+        print(f"# {script}\n{script_text(cfg.panel.port)}\n# {desktop_path()}\n{desktop_text(script)}")
+        return 0
+    if not cfg.panel.on:
+        why = cfg.panel.problem or "it needs [panel] enabled = true"
+        print(f"meshcorenet: the panel is off in {cfg.home / CONFIG_FILE} ({why}): turn it on, restart the station, "
+              "then run this again", file=sys.stderr)
+        return 1
+    script, desktop = install(cfg.home, cfg.panel.port)
+    print(f"Wrote {script} and {desktop}.\nThe panel opens on this screen at every login, once the station "
+          f"serves it. To open it now: {script} &")
+    return 0
+
+
 def panel_demo(args: argparse.Namespace) -> int:
     from .demo import run_demo
 
@@ -801,6 +825,10 @@ def main(argv: list[str] | None = None) -> int:
 
     command("panel-pin", help="set the PIN other devices on the home Wi-Fi sign in to the station's panel with"
             ).set_defaults(func=panel_pin)
+    p = command("install-panel", help="open the station's panel on this computer's screen at login (Linux desktop)")
+    p.add_argument("--print", action="store_true", help="only print what it would write")
+    p.add_argument("--remove", action="store_true", help="take it away again")
+    p.set_defaults(func=install_panel)
 
     demo = command("panel-demo", help="the station's panel on this computer, showing a pretend net: no radio, "
                                       "no website, nothing kept")
