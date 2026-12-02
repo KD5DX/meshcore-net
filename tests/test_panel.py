@@ -783,3 +783,22 @@ def test_the_page_writes_times_the_clubs_way_whatever_the_browsers_language():
     script = (STATIC / "panel.js").read_text()
     assert 'const LOCALE = "en-US";' in script
     assert "DateTimeFormat(undefined" not in script and script.count("DateTimeFormat(LOCALE") == 2
+
+
+def test_panel_demo_on_the_wifi_makes_up_a_pin_and_says_how_to_change_it(capsys):
+    seen: dict = {}
+
+    async def t():
+        demo = asyncio.create_task(run_demo("drill", port=0, speed=3000, step_s=0.01, lan=True,
+                                            on_ready=lambda st: seen.update(st=st)))
+        await until(lambda: "st" in seen, timeout=5)
+        st = seen["st"]
+        out = capsys.readouterr().out
+        pin = re.search(r"PIN (\d{6})", out).group(1)
+        assert st.panel.settings.listen == "lan" and st.panel.secret.get().matches(pin)
+        assert f"meshcorenet --home {st.cfg.home} panel-pin" in out
+        assert (await get(st.panel.port, "/api/state"))[0] == 200  # this computer needs no PIN
+        demo.cancel()
+        await asyncio.gather(demo, return_exceptions=True)
+        assert not st.cfg.home.exists()
+    asyncio.run(t())

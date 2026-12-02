@@ -10,18 +10,25 @@ It is safe next to a working station:
 - everything lives in a temporary folder, deleted when the demo stops. It never opens the
   station's own folder, its key, its store or its node;
 - nothing goes on the air and nothing reaches the internet;
-- the panel listens on another port (8766), never the station's own (8765).
+- the panel listens on another port (8766), never the station's own (8765);
+- with ``--lan`` it is open to the home Wi-Fi too, behind a PIN made up for the demo and
+  printed. ``meshcorenet --home <the demo's folder> panel-pin`` changes it, which signs every
+  device out, as on a station.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import socket
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from .localconfig import LocalConfig, PanelSettings
+from .panelauth import Secret, write_secret
 from .radio import RadioSettings, RadioStatus
 from .runner import Station
 from .sim import DEFAULT_STATION, SCENARIOS, Scenario
@@ -95,10 +102,11 @@ class DemoSite:
         pass
 
 
-def build(scenario: Scenario, home: Path, port: int, clock: DemoClock, speed: float) -> Station:
+def build(scenario: Scenario, home: Path, port: int, clock: DemoClock, speed: float, lan: bool = False) -> Station:
     """A station for the scenario in ``home``, with its panel on ``port``."""
     cfg = LocalConfig(home=home, station=DEFAULT_STATION, site="none (a demo)", radio=RadioSettings(transport="usb"),
-                      key_file=home / "station.key", panel=PanelSettings(enabled=True, port=port))
+                      key_file=home / "station.key",
+                      panel=PanelSettings(enabled=True, listen="lan" if lan else "local", port=port))
     # A tick at least every 10 seconds of the demo's time, as the simulator ticks.
     tick_s = max(0.01, min(1.0, 10 / speed))
     return Station(cfg, store=Store(home / "station.db"), site=DemoSite(DEFAULT_STATION, scenario.body),
@@ -127,12 +135,27 @@ async def drive(station: Station, scenario: Scenario, clock: DemoClock, speed: f
         clock.t += step_s
 
 
+def lan_address() -> str | None:
+    """This computer's address on the local network, as a phone on the Wi-Fi would reach it.
+    (A UDP socket "connected" to an outside address sends nothing; it only picks the route.)"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
 async def run_demo(name: str, *, port: int = DEMO_PORT, speed: float = DEFAULT_SPEED, step_s: float = STEP_S,
-                   on_ready: Callable[[Station], None] | None = None) -> int:
+                   lan: bool = False, on_ready: Callable[[Station], None] | None = None) -> int:
     scenario = SCENARIOS[name]()
     with tempfile.TemporaryDirectory(prefix="meshcorenet-demo-") as tmp:
         clock = DemoClock(scenario.start / 1000)
-        station = build(scenario, Path(tmp), port, clock, speed)
+        pin = None
+        if lan:
+            pin = f"{secrets.randbelow(10**6):06d}"
+            write_secret(Path(tmp), Secret.new(pin, int(time.time() * 1000)))
+        station = build(scenario, Path(tmp), port, clock, speed, lan)
         running = asyncio.create_task(station.run())
         while station.engine is None and not running.done():
             await asyncio.sleep(0.02)
@@ -144,6 +167,12 @@ async def run_demo(name: str, *, port: int = DEMO_PORT, speed: float = DEFAULT_S
         print(f"The panel: {station.panel.url}\n"
               f"A pretend net ({name}), {speed:g} times real time. Nothing goes on the air or to the website, "
               "and nothing is kept. Ctrl-C stops.", flush=True)
+        if lan:
+            here = lan_address()
+            print(f"On the Wi-Fi: http://{station.panel.hostname}.local:{station.panel.port}/"
+                  + (f" or http://{here}:{station.panel.port}/" if here else "")
+                  + f"  PIN {pin}\nA new PIN (signs every device out): meshcorenet --home {tmp} panel-pin",
+                  flush=True)
         if on_ready is not None:
             on_ready(station)
         driving = asyncio.create_task(drive(station, scenario, clock, speed, step_s))

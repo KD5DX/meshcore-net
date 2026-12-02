@@ -744,7 +744,7 @@ def panel_demo(args: argparse.Namespace) -> int:
         return 2
     setup_logging(args.verbose)
     try:
-        return asyncio.run(run_demo(args.scenario, port=args.port, speed=args.speed))
+        return asyncio.run(run_demo(args.scenario, port=args.port, speed=args.speed, lan=args.lan))
     except KeyboardInterrupt:
         return 0
 
@@ -809,6 +809,8 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--port", type=int, default=8766, help="the panel's port (default 8766)")
     demo.add_argument("--speed", type=float, default=30.0,
                       help="how many times faster than real time the net runs (default 30)")
+    demo.add_argument("--lan", action="store_true",
+                      help="open it to the home Wi-Fi too, behind a PIN made up for the demo and printed")
     demo.set_defaults(func=panel_demo)
 
     args = parser.parse_args(argv)
