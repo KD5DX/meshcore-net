@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Net station: sign in</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/panel.css">
+<script src="/static/login.js" defer></script>
+</head>
+<body>
+<header class="band band-idle">
+  <div class="band-main">
+    <span class="tally" aria-hidden="true"></span>
+    <div class="band-words">
+      <p class="state">Net station</p>
+      <p class="title">Sign in with the panel's PIN</p>
+    </div>
+  </div>
+</header>
+<main>
+  <form id="signin" class="signin" novalidate>
+    <label for="pin">PIN</label>
+    <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password"
+           minlength="4" maxlength="64" required>
+    <button type="submit">Sign in</button>
+    <p id="message" class="signin-message" role="alert"></p>
+    <p class="signin-note">This device stays signed in for 90 days, or until the PIN is changed.</p>
+  </form>
+</main>
+</body>
+</html>
