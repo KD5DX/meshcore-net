@@ -349,7 +349,7 @@ def test_the_page_never_puts_text_from_the_air_into_markup():
 def test_every_file_the_page_names_is_in_the_package():
     page = (STATIC / "index.html").read_text()
     named = re.findall(r'(?:href|src)="/static/([^"]+)"', page)
-    assert sorted(named) == ["panel.css", "panel.js"]
+    assert sorted(named) == ["icon.svg", "panel.css", "panel.js"]
     assert all((STATIC / name).is_file() for name in named)
     assert re.search(r'style="|<style', page) is None  # the panel's CSP allows no inline style
     assert re.search(r"<script>|\son[a-z]+=", page) is None  # nor inline script or handlers
