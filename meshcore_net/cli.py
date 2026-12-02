@@ -372,6 +372,13 @@ def doctor(args) -> int:
         ec = netcfg.emergency_operators
         if not netcfg.ares:
             say(OK, "ARES nets", "turned off on the website: EmCom exercises and emergency nets are refused")
+        elif netcfg.ares_coordinators is not None:
+            from .aresgate import ARES_SECRET_FILE
+            from .panelauth import SecretFile
+            has = SecretFile(cfg.home / ARES_SECRET_FILE).get() is not None
+            say(OK if has else WARN, "ARES nets",
+                f"activated by direct message from {', '.join(netcfg.ares_coordinators)}"
+                + ("" if has else "; but no passcode is set, so none can be: run `meshcorenet ares-passcode`"))
         else:
             say(OK if ec else WARN, "emergency nets",
                 f"limited to {', '.join(ec)}" if ec else

@@ -208,14 +208,18 @@
 
     const kind = lowerFirst(n.kind_name || n.kind);
     const opened = n.opened_at || n.opens_at;
+    const a = n.activation; // an Emergency Coordinator's activation (contract 1.7)
+    const activated = a ? ` Activated by ${a.by}; net control ${a.ncs || "not named"}` +
+      (a.ncs_node ? ` (node ${a.ncs_node})` : "") + (a.purpose ? `; ${a.purpose}` : "") + "." : "";
     if (n.open) {
       summary.append(el("strong", "", n.title), ` (${kind}), opened ${time(opened)}` +
-        (n.opened_by ? ` by ${n.opened_by}` : "") + `. ${n.roster.length} checked in.`);
+        (n.opened_by && !a ? ` by ${n.opened_by}` : "") + `. ${n.roster.length} checked in.` + activated +
+        (a ? " Its net control runs it by direct message." : ""));
     } else {
       const until = n.closed_at ? ` to ${time(n.closed_at)}` : "";
       const how = n.status && n.status !== "closed" ? `, ${STATUS[n.status] || n.status}` : "";
       summary.append("Last net: ", el("strong", "", n.title),
-        ` (${kind}), ${day(opened)}, ${time(opened)}${until}${how}. ${n.roster.length} checked in.`);
+        ` (${kind}), ${day(opened)}, ${time(opened)}${until}${how}. ${n.roster.length} checked in.${activated}`);
     }
 
     if (n.roster.length === 0) {
@@ -424,10 +428,13 @@
     const n = state && state.net;
     const open = !!(n && n.open);
     const ready = !!(state && !state.waiting) && !busy;
-    const aresOff = !!(state && state.ares === false);
+    // No ARES button while ARES nets are off (1.6) or open only on the coordinator's direct
+    // message (1.8); an activated net is run by its net control by direct message: shown only.
+    const noAres = !!(state && (state.ares === false || state.activation_by_dm));
+    const viewOnly = open && !!n.activation;
     for (const verb of [...WHEN_IDLE, ...WHEN_OPEN]) {
       const button = $(`b-${verb}`);
-      button.hidden = open ? !WHEN_OPEN.includes(verb) : !WHEN_IDLE.includes(verb) || (aresOff && ARES.includes(verb));
+      button.hidden = open ? !WHEN_OPEN.includes(verb) || viewOnly : !WHEN_IDLE.includes(verb) || (noAres && ARES.includes(verb));
       button.disabled = !ready || !by;
     }
     $("minutes").hidden = open;

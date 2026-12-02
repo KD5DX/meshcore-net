@@ -149,6 +149,32 @@ def test_the_state_says_whether_ares_nets_are_on(tmp_path, ares):
     asyncio.run(t())
 
 
+def test_the_state_shows_an_activated_net_and_that_ares_nets_open_by_direct_message(tmp_path):
+    from meshcore_net.aresgate import ARES_SECRET_FILE
+    from meshcore_net.engine import DirectMessage
+    from meshcore_net.panelauth import Secret, write_secret
+
+    async def t():
+        write_secret(tmp_path, Secret.new("flood-2026", 0), ARES_SECRET_FILE)
+        site = FakeSite()
+        site.config_body.update(ares=True, ares_coordinators=["KI5VKS"])
+        st = make(tmp_path, Clock(), site=site)
+        panel = with_panel(st)
+        tasks = await st.start()
+        await until(lambda: st.engine is not None)
+        st.put(Advert(key="e1488e01aabb" + "00" * 26, name="KI5VKS Elwin", type="companion"))
+        st.put(DirectMessage("e1488e01aabb", "!net activate flood-2026 emergency KJ5HST 30 Flooding", at=st.now_ms()))
+        await until(lambda: st.engine.net is not None)
+        snap = panel.snapshot(st.now_ms())
+        await finish(st, tasks)
+        return snap
+
+    snap = asyncio.run(t())
+    assert snap["activation_by_dm"] is True
+    assert snap["net"]["activation"] == {"by": "KI5VKS", "node": "e1488e01aabb", "ncs": "KJ5HST", "ncs_node": None,
+                                         "purpose": "Flooding"}
+
+
 def test_the_feed_keeps_the_last_200_lines(tmp_path):
     st = make(tmp_path, Clock())
     panel = PanelState(st)
