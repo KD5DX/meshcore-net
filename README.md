@@ -17,7 +17,9 @@ reports it to the club's website as it happens.
   the config): there the traffic is the record. An EmCom exercise rehearses the emergency
   net; the contract calls it a `drill`.
 - **Commands go on the net channel too**, starting with `!net`:
-  - anyone may ask: `!net help`, `!net status`, `!net rollcall`;
+  - anyone may ask: `!net help`, `!net status`, `!net rollcall`, and from the club's website
+    (contract 1.9) `!net news` (the latest headlines), `!net news <n>` (that one's link),
+    `!net event` (the next net or event) and `!net events` (as many as fit in one message);
   - a member runs a net: `!net open [minutes]`, `!net extend <min>`, `!net close`,
     `!net stop`;
   - During an emergency net or an exercise, `help` and `status` say so first, to everyone:

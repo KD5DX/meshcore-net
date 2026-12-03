@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.8
+# MeshCoreNet station API: contract v1.9
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -10,8 +10,8 @@ The canonical copy of this file and the fixtures is in the MeshCoreNet repositor
 keeps a pinned copy in `docs/mesh/` for its tests.
 
 On mcarc.org the rules are enforced by `src/utils/mesh-contract.ts` (what may be sent),
-`mesh-auth.ts` (who sent it), `mesh-project.ts` (what it becomes in the database) and
-`mesh-config.ts` (what the station runs from).
+`mesh-auth.ts` (who sent it), `mesh-project.ts` (what it becomes in the database),
+`mesh-config.ts` (what the station runs from) and `mesh-bulletin.ts` (what it reads out).
 
 ## Conventions
 
@@ -95,6 +95,7 @@ The 401 body is `{"error": "unauthorized", "reason": "<reason>"}`:
 | `POST /events` | Station | 200 `{"stored": n, "duplicates": m}` | 400, 401, 409, 413, 503 |
 | `POST /heartbeat` | Station | 204 | 400, 401, 413, 503 |
 | `GET /commands` | Station | 200 `{"schema": 1, "commands": [...]}` | 401; 503 |
+| `GET /bulletin` (1.9) | Station | 200 bulletin | 401; 503 |
 | `POST /register` | Signed by the key in the body | 202 pending, or 200 registered | 400, 401, 413, 429, 503 |
 
 Any other method gets 405. What a station does with each status:
@@ -329,6 +330,43 @@ station then asks only every 5 minutes.
 - The answers that a command on the channel would get go into the `console.command`
   event's `reply` instead. Nothing is sent over the radio in answer.
 
+### `GET /bulletin`
+
+The news and the club's coming nets and events (1.9), which the station reads out on the
+channel for `!net news`, `!net event` and `!net events`. A station that supports it asks as it
+starts and every hour, 5 minutes after a failure, and keeps the last good copy, so the commands
+answer from it while the site is away. A site before 1.9 answers 404: the commands then say
+they are not available.
+
+```json
+{ "schema": 1, "generated_at": 1796170000000,
+  "news": [ { "headline": "TCP/IP over the air",
+              "title": "TCP/IP over the air, LoRa APRS, New Wave Hams, more...",
+              "url": "https://hamweekly.com/archive/amateur-radio-weekly-issue-449/" } ],
+  "events": [ { "at": 1796173200000, "until": 1796173200000, "all_day": false,
+                "title": "Thursday Ragchew Net", "where": "145.290 MHz" } ] }
+```
+
+- `news`: the newest headlines, at most 5 (a station reads at most 10), newest first.
+  `headline` is short (what `!net news` lists, numbered); `title` is the whole headline and
+  `url` (https) where to read it (what `!net news N` says). **`null` means the site could not
+  read its news source just now: keep the news you have.** `[]` means there is none.
+- `events`: soonest first, from now to 31 days ahead, at most 40 (a station reads at most
+  100). `at` is when it starts (an all-day item: the start of its first day, club time);
+  `until` is when it leaves the list, `at` for a timed item and the end of its last day for an
+  all-day or several-day one. The station drops an item whose `until` has passed when it
+  answers, so a copy hours or days old still answers right. `where` (a frequency, a channel, a
+  place) may be `null`.
+- Each string is one line, at most 300 characters. A station leaves out an item it cannot read
+  and keeps the rest; it refuses the whole body only if it is not a schema-1 bulletin.
+- 503 means the site's content did not load: keep the copy you have. The news source failing
+  is not a 503: the answer carries the events and `news: null`.
+- **On mcarc.org:** the news is what /news lists under Headlines (Ham Radio Weekly's newest
+  issues: `headline` is an issue's first topic); the events are every active net, every Events
+  entry, and the monthly meeting, whose date is worked out from Site Settings' Meeting Schedule
+  text ("2nd Saturday of every month at 9:00 AM"; text without an "Nth weekday" leaves the
+  meeting out, and the site logs it).
+
 ### `POST /register`
 
 `{"schema": 1, "public_key": "<64 hex>"}`, at most 2 KB, signed (as above) by that same
@@ -425,6 +463,12 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.9** (December 2026), all within schema 1:
+- `GET /bulletin`: the news and the coming nets and events, for `!net news [n]`, `!net event`
+  and `!net events` on the channel (anyone may ask, rationed as `status` is). A station before
+  1.9 never asks; a 1.9 station given a 404 by an older site says the commands are not
+  available. A `command` event records them as for any channel command.
 
 **1.8** (December 2026), all within schema 1:
 - `GET /config` gains `ares_coordinators`. With it, ARES nets are activated by the coordinator's
