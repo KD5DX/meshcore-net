@@ -123,6 +123,9 @@ DM_FRESH = 10 * MINUTE  # a coordinator's or net control's direct message older 
 DMS_KEEP = 200  # direct messages remembered, so one the mesh delivers twice runs once
 PURPOSE_MAX = 100
 ACTIVATE_USAGE = "Usage: !net activate <passcode> emergency|exercise <net control callsign> [minutes] [purpose]"
+# With a website from contract 1.10, a coordinator signed in to the website's console activates
+# an ARES net there too, and may extend, close or stop the activated net from it.
+CONSOLE_ACTIVATE_USAGE = "Usage: NET ACTIVATE EMERGENCY|EXERCISE <net control callsign> [minutes] [purpose]"
 STALE_TEXT = "That message is more than 10 minutes old, or your radio's clock is wrong: send it again."
 NET_CONTROL_VERBS = ("EXTEND", "CLOSE", "STOP", "STATUS", "ROLLCALL", "ROSTER")
 # The website's bulletin (contract 1.9): anyone may ask, at any time, as for status.
@@ -773,7 +776,7 @@ class Engine:
         net = self.net
         actions: list[Action] = []
         if verb == "ACTIVATE":
-            actions, reply, done = self._activate(who, key, rest, now)
+            actions, reply, done = self._activate(who, key, rest[1:], now, ACTIVATE_USAGE)
         elif verb == "NCS":
             calls = callsigns(rest[1]) if len(rest) > 1 else []
             if not net or not net.get("activated_by"):
@@ -797,21 +800,24 @@ class Engine:
                  Log("info", f"{dm.text!r} by direct message from {who} ({key}): {reply}")]
                 + actions + self._dm_answer(key, reply, now, refusal=not done))
 
-    def _activate(self, ec: str, key: str, rest: list[str], now: int) -> tuple[list[Action], str, bool]:
-        """Open the ARES net the coordinator activates: ``rest`` is ``•••• kind call [minutes] [purpose]``."""
-        if len(rest) < 3:
-            return [], ACTIVATE_USAGE, False
-        kind = {"emergency": "emergency", "exercise": "drill", "drill": "drill"}.get(rest[1].lower())
-        calls = callsigns(rest[2])
-        if kind is None or len(calls) != 1 or calls[0] != rest[2].upper():
-            return [], ACTIVATE_USAGE, False
-        tail = rest[3:]
+    def _activate(self, ec: str, key: str | None, words: list[str], now: int,
+                  usage: str) -> tuple[list[Action], str, bool]:
+        """Open the ARES net the coordinator ``ec`` activates: ``words`` is ``kind call [minutes]
+        [purpose]``. ``key`` is the node the direct message came from, or None from the website's
+        console (1.10), where the website's sign-in says who the coordinator is."""
+        if len(words) < 2:
+            return [], usage, False
+        kind = {"emergency": "emergency", "exercise": "drill", "drill": "drill"}.get(words[0].lower())
+        calls = callsigns(words[1])
+        if kind is None or len(calls) != 1 or calls[0] != words[1].upper():
+            return [], usage, False
+        tail = words[2:]
         minutes = DEFAULT_MINUTES
         if tail and tail[0].isdigit():
             minutes = _minutes(tail[0], DEFAULT_MINUTES)
             tail = tail[1:]
         if minutes is None:
-            return [], ACTIVATE_USAGE, False
+            return [], usage, False
         if self.net:
             return [], f"Already open: {self.net['title']} until {self.net['until']}.", False
         ncs = calls[0]
@@ -1096,17 +1102,28 @@ class Engine:
 
     def _console(self, cmd: ConsoleCommand, now: int) -> list[Action]:
         """A command from the website console. The website hands a command out on every poll
-        until it hears the result, so an id seen before is skipped: each command runs once."""
+        until it hears the result, so an id seen before is skipped: each command runs once.
+
+        With a website from contract 1.10 a coordinator (``by`` on ``ares_coordinators``, which the
+        website sets from who is signed in) may also activate an ARES net here, and extend, close
+        or stop the activated net that is open."""
         if cmd.id in self.s["console"]:
             return []
         self.s["console"] = (self.s["console"] + [cmd.id])[-CONSOLE_KEEP:]
         by = cmd.by.strip().upper()[:20] or "CONSOLE"
         verb, arg = parse_command(cmd.text)
+        refusal = self._ares_refusal(verb)
+        # A coordinator runs an activated net from here as by direct message, so neither the
+        # net-control-by-dm rule nor the emergency list (not theirs to pass) applies to them.
+        coordinator_runs = refusal == BY_DM and self._is_coordinator(by)
         if verb is None:
             actions, replies, done = [], [f"Not a command: {cmd.text[:60]!r}. {self._commands_help()}"], False
-        elif self._ares_refusal(verb):
-            actions, replies, done = [], [REFUSED[self._ares_refusal(verb)]], False
-        elif self._emergency_refused(verb, by):
+        elif verb == "ACTIVATE" and self.config.ares_coordinators is not None:
+            actions, reply, done = self._console_activate(cmd.text, by, now)
+            replies = [reply]
+        elif refusal and not coordinator_runs:
+            actions, replies, done = [], [REFUSED[refusal]], False
+        elif not coordinator_runs and self._emergency_refused(verb, by):
             actions, replies, done = [], [EMERGENCY_ONLY], False
         else:
             actions, replies, done = self._command(verb, arg, by, now)
@@ -1114,6 +1131,20 @@ class Engine:
         return [Emit("console.command", now, {"id": cmd.id, "by": by, "text": cmd.text[:500], "reply": reply,
                                               "accepted": done}),
                 Log("info", f"console {cmd.text!r} from {by}: {reply}")] + actions
+
+    def _is_coordinator(self, call: str) -> bool:
+        coordinators = self.config.ares_coordinators
+        return coordinators is not None and call.upper() in coordinators
+
+    def _console_activate(self, text: str, by: str, now: int) -> tuple[list[Action], str, bool]:
+        """``NET ACTIVATE EMERGENCY|EXERCISE <net control> [minutes] [purpose]`` from the website's
+        console (1.10): as the coordinator's direct message, from ``by``, with no node."""
+        if not self.config.ares:
+            return [], ARES_OFF_TEXT, False
+        if not self._is_coordinator(by):
+            return [], f"{by} is not an Emergency coordinator, so cannot activate an ARES net.", False
+        words = (text or "").strip().strip(QUOTES).split()[2:]
+        return self._activate(by, None, words, now, CONSOLE_ACTIVATE_USAGE)
 
     # ---- the station's panel ------------------------------------------------------------------
 
@@ -1210,7 +1241,9 @@ class Engine:
         - ``activation-only`` (1.8): it opens an ARES net, which only the Emergency
           Coordinator's direct message does.
         - ``net-control-by-dm`` (1.8): it extends, closes or stops an activated net, which its
-          net control does by direct message (and the coordinator can close)."""
+          net control does by direct message (and the coordinator can close).
+        From 1.10 the console lets a coordinator past the last one, and activates for them
+        (``_console``)."""
         if verb in ARES_VERBS:
             if not self.config.ares:
                 return ARES_OFF
