@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.9
+# MeshCoreNet station API: contract v1.10
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -324,6 +324,11 @@ station then asks only every 5 minutes.
 - The list holds the station's commands that have no result yet and have not expired,
   oldest first. **A command expires 2 minutes after it was queued**, so a station that was
   offline never runs a stale command when it returns.
+- **From 1.10** a coordinator may also send `NET ACTIVATE EMERGENCY|EXERCISE <net control>
+  [minutes] [purpose]`, and `NET EXTEND`, `NET CLOSE` or `NET STOP` for the activated net that is
+  open (see "ARES nets activated by direct message"). For these `by` must be the coordinator the
+  signed-in person is, which the website works out from their sign-in, never a callsign they
+  choose: the station checks only that `by` is on `ares_coordinators` (and `ares` is true).
 - The website hands a command out on every request until the station's
   `console.command` event for its `id` arrives. The station runs each `id` once and
   remembers the ids it has run.
@@ -395,6 +400,8 @@ station's node:
 | `!net ncs <passcode> <callsign>` | a coordinator | hands the open activated net to another net control |
 | `!net close <passcode>` | a coordinator | closes it |
 | `!net extend <minutes>`, `close`, `stop`, `status`, `rollcall` | the net control | runs it |
+| `NET ACTIVATE emergency\|exercise <net control> [minutes] [purpose]` on the website's console (1.10) | a coordinator, signed in to the website | opens the net, as the direct message does |
+| `NET EXTEND <minutes>`, `NET CLOSE`, `NET STOP` on the website's console (1.10) | a coordinator, signed in to the website | runs the activated net that is open |
 
 - **The passcode** is set on the station (`meshcorenet ares-passcode`) and kept there as a
   hash; it never reaches the website, and is masked (`••••`) in every event and log line. Five
@@ -411,7 +418,14 @@ station's node:
   per node).
 - On the channel, from the console and from the panel, an ARES net cannot be opened
   (`activation-only`), and an activated one cannot be extended, closed or stopped
-  (`net-control-by-dm`). Anyone may still ask `status` and `help`, and check in.
+  (`net-control-by-dm`), except from the console by a coordinator (1.10). Anyone may still ask
+  `status` and `help`, and check in.
+- **From the console (1.10)** there is no direct message, so no node: the `net.opened` has
+  `activated_by` (the console's `by`, also `opened_by`) and no `activated_node`. The website's
+  sign-in is what says who the coordinator is. The command is recorded as its `console.command`
+  (not a `command` event), whose `reply` says why it was refused: ARES nets turned off, not a
+  coordinator, the usage, or a net already open. The net control then runs the net by direct
+  message, as after an activation by direct message.
 - **What it is worth.** MeshCore encrypts a direct message between the two nodes, with a short
   message authentication code, so the passcode is a gate, not strong authentication. The node
   the activation came from is recorded (`activated_node`) for that reason.
@@ -463,6 +477,14 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.10** (December 2026), all within schema 1:
+- `GET /commands` may carry `NET ACTIVATE …` from a coordinator, and `NET EXTEND`, `NET CLOSE`
+  and `NET STOP` from a coordinator for the activated net that is open (see "ARES nets activated
+  by direct message"). The `net.opened` has `activated_by` and no `activated_node`, which a site
+  from 1.7 already accepts. A station before 1.10 answers `NET ACTIVATE` with its help and
+  `accepted: false`, and refuses the others as before (`net-control-by-dm`): a site that offers
+  them before its station runs 1.10 sees them refused, and nothing opens.
 
 **1.9** (December 2026), all within schema 1:
 - `GET /bulletin`: the news and the coming nets and events, for `!net news [n]`, `!net event`
