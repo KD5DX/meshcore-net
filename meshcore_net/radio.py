@@ -171,6 +171,9 @@ class RadioStatus:
     channel_slot: int | None = None
     problem: str | None = None  # why it is not connected, or why the net cannot run
     scope: str | None = None  # a default flood scope (region) saved on the node: see scope_problem
+    # Whether the node's own advert carries its position (its location setting, adv_loc_policy):
+    # True, anyone on the mesh can place the station on a map; None, the node did not say.
+    advert_position: bool | None = None
     changes: int = field(default=0, repr=False)
 
 
@@ -223,6 +226,20 @@ class Radio:
         ev = await mc.commands.send_chan_msg(self.status.channel_slot, text, timestamp=sender_ts)
         if ev.type == EventType.ERROR:
             log.error("channel send failed: %s", ev.payload)
+            return False
+        return True
+
+    async def send_advert(self) -> bool:
+        """The node's own advert as a flood: its name and key (and its position, if its location
+        setting shares it) to every node a repeater reaches."""
+        from meshcore import EventType
+
+        mc = self.mc
+        if mc is None or not self.status.connected:
+            return False
+        ev = await mc.commands.send_advert(flood=True)
+        if ev.type == EventType.ERROR:
+            log.error("advert failed: %s", ev.payload)
             return False
         return True
 
@@ -341,9 +358,10 @@ class Radio:
             f"the node has no channel {self.channel_name!r}" if self.channel_name else "no net channel yet")
         scope = await self._saved_scope(mc)
         problem = "; ".join(p for p in (missing, scope_problem(scope)) if p) or None
+        policy = si.get("adv_loc_policy")
         self._set(connected=True, firmware=firmware, node_name=si.get("name") or None,
                   node_key=si.get("public_key") or None, channel_slot=slot, problem=problem, scope=scope,
-                  battery_mv=await self._battery())
+                  battery_mv=await self._battery(), advert_position=None if policy is None else policy != 0)
         log.info("radio: connected to %r over %s (firmware %s), net channel %s in slot %s",
                  self.status.node_name, self.settings.transport, firmware, self.channel_name or "-", slot)
         if missing:

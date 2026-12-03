@@ -53,8 +53,8 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .engine import (ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log, PanelAnswer,
-                     PanelCommand, PanelSay, Reply, Send, Sent, Silence, Tick)
+from .engine import (Adverted, ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log,
+                     PanelAnswer, PanelCommand, PanelSay, Reply, SelfAdvert, Send, Sent, Silence, Tick)
 from .hostsleep import SleepRecord, SleepWatch, span
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
@@ -141,8 +141,10 @@ def source_commit(package_dir: Path | None = None) -> str | None:
 class Transmitter:
     def __init__(self, radio, gap_s: float = SEND_GAP_S, hold_s: float = HOLD_WHILE_DOWN_S,
                  clock: Callable[[], float] = time.monotonic, on_sent: Callable[[Emit], None] | None = None,
-                 on_outcome: Callable[[Send | Reply, str], None] | None = None):
+                 on_outcome: Callable[[Send | Reply, str], None] | None = None,
+                 on_advert: Callable[[bool], None] | None = None):
         self.radio = radio
+        self.on_advert = on_advert  # told whether the station's own advert went (the engine waits for it)
         self.on_sent = on_sent  # told each channel message's record once the radio has taken it
         self.on_outcome = on_outcome  # told what became of every send: "sent", "failed" or "dropped"
         self.gap_s = gap_s
@@ -153,7 +155,7 @@ class Transmitter:
         self.sent = 0
         self._last = -1e9
 
-    def put(self, action: Send | Reply) -> None:
+    def put(self, action: Send | Reply | SelfAdvert) -> None:
         self.queue.put_nowait((self.generation, action, self.clock()))
 
     def silence(self) -> None:
@@ -161,8 +163,16 @@ class Transmitter:
         while not self.queue.empty():
             self._outcome(self.queue.get_nowait()[1], "dropped")
 
-    def _outcome(self, action: Send | Reply, result: str) -> None:
-        """Tell ``on_outcome`` (the panel). Whatever it raises is logged: it cannot stop a send."""
+    def _outcome(self, action: Send | Reply | SelfAdvert, result: str) -> None:
+        """Tell ``on_outcome`` (the panel), or for the station's advert ``on_advert`` (the engine).
+        Whatever they raise is logged: it cannot stop a send."""
+        if isinstance(action, SelfAdvert):
+            try:
+                if self.on_advert is not None:
+                    self.on_advert(result == "sent")
+            except Exception:  # noqa: BLE001
+                log.exception("could not report the advert as %s", result)
+            return
         if self.on_outcome is None:
             return
         try:
@@ -180,8 +190,9 @@ class Transmitter:
             if gen != self.generation:
                 self._outcome(action, "dropped")
                 continue
+            text = action.text if isinstance(action, (Send, Reply)) else "the station's advert"
             if not self.radio.status.connected:
-                log.warning("not sent (the node was away for %d s): %s", self.hold_s, action.text)
+                log.warning("not sent (the node was away for %d s): %s", self.hold_s, text)
                 self._outcome(action, "dropped")
                 continue
             wait = self._last + self.gap_s - self.clock()
@@ -190,26 +201,30 @@ class Transmitter:
             if gen != self.generation:
                 self._outcome(action, "dropped")
                 continue
-            where = "on the channel" if isinstance(action, Send) else f"to {action.key}"
+            where = ("on the channel" if isinstance(action, Send) else f"to {action.key}" if isinstance(action, Reply)
+                     else "as a flood")
             try:
                 if isinstance(action, Send):
                     ok = await self.radio.send_channel(action.text, action.sender_ts)
-                else:
+                elif isinstance(action, Reply):
                     ok = await self.radio.send_dm(action.key, action.text)
+                else:
+                    ok = await self.radio.send_advert()
             except Exception as e:  # noqa: BLE001  (one send that raises must not stop the rest)
                 self._last = self.clock()
-                log.error("not sent %s (%s: %s): %s", where, type(e).__name__, e, action.text)
+                log.error("not sent %s (%s: %s): %s", where, type(e).__name__, e, text)
                 self._outcome(action, "failed")
                 continue
             self._last = self.clock()
             if ok:
                 self.sent += 1
-                log.info("sent %s: %s", where, action.text)
+                if not isinstance(action, SelfAdvert):  # the engine logs its own advert, once confirmed
+                    log.info("sent %s: %s", where, text)
                 if isinstance(action, Send) and action.record is not None and self.on_sent is not None:
                     self.on_sent(action.record)
                 self._outcome(action, "sent")
             else:
-                log.warning("not sent %s: %s (%s)", where, action.text,
+                log.warning("not sent %s: %s (%s)", where, text,
                             self.radio.status.problem or "the node did not accept it")
                 self._outcome(action, "failed")
 
@@ -236,7 +251,7 @@ class Station:
         self.radio = radio or Radio(cfg.radio, self.put, clock_synced=clock_synced, on_change=self._radio_changed)
         self.radio.on_change = self._radio_changed
         self.tx = Transmitter(self.radio, gap_s=send_gap_s, on_sent=lambda record: self.put(Sent(record)),
-                              on_outcome=self._send_outcome)
+                              on_outcome=self._send_outcome, on_advert=lambda ok: self.put(Adverted(ok)))
         # The station's own page (panel.py), when config.toml turns it on. None otherwise, and
         # whenever it could not start: the station runs the same with or without it.
         self.panel: Any = None
@@ -309,7 +324,7 @@ class Station:
         if events:
             self._wake.set()
         for a in actions:
-            if isinstance(a, (Send, Reply)):
+            if isinstance(a, (Send, Reply, SelfAdvert)):
                 self.tx.put(a)
             elif isinstance(a, Silence):
                 self.tx.silence()
@@ -538,7 +553,7 @@ class Station:
             "host": self.sleep.record.heartbeat(),
             "radio": {k: v for k, v in asdict(self.radio.status).items() if k != "changes"}
             | ({"connected": False, "problem": "the station stopped"} if self.stopped_at else {}),
-            "stopped_at": self.stopped_at,
+            "stopped_at": self.stopped_at, "advert_at": self.engine.s.get("advert_at"),
             "channel": self.engine.config.channel, "node_name": self.engine.node_name,
             "website": {"heartbeat": hb.status if hb else None, "heartbeat_reason": hb.reason if hb else None,
                         "delivery": self.delivery.last.reason if self.delivery.last and self.delivery.last.status != 200

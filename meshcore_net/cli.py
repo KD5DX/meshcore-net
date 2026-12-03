@@ -397,6 +397,7 @@ def doctor(args) -> int:
                              f"status {age:.0f} s old")
         else:
             fail("radio", f"the running station reports: {radio.get('problem') or 'not connected'}")
+        say(OK, "advert", advert_text(st.get("advert_at"), radio.get("advert_position")))
         host = st.get("host") or {}
         last = host.get("last_sleep_at")
         if last and time.time() * 1000 - last < 24 * 3600 * 1000:
@@ -420,6 +421,10 @@ def doctor(args) -> int:
                 say(OK, "channel", f"{netcfg.channel} in slot {status.channel_slot}")
             if status.scope:
                 fail("scope", scope_problem(status.scope))
+            if status.advert_position is not None:
+                say(OK, "advert", "the station sends a flood advert once a day, "
+                    + ("with the node's position (turn location sharing off in the node's settings to stop it)"
+                       if status.advert_position else "without a position"))
             if status.node_name and "bot" not in status.node_name.lower():
                 say(WARN, "node name", f"{status.node_name!r}: community bot guidelines ask for \"bot\" in a "
                                        "station's name")
@@ -474,6 +479,17 @@ def run(args) -> int:
     return 0
 
 
+def advert_text(last: int | None, position: bool | None) -> str:
+    """The station's own advert, for ``doctor`` and ``status``: when it last went, and whether it
+    carries the node's position (the node's location setting decides)."""
+    text = (f"last sent {when(last)}" if last else "none sent yet: the first goes once the radio is up and no net "
+            "is open") + "; a flood advert once a day"
+    if position:
+        return text + ("; it carries the node's position, so anyone on the mesh can place the station on a map "
+                       "(turn location sharing off in the node's settings to stop it)")
+    return text + ("; without a position" if position is False else "")
+
+
 def status(args) -> int:
     cfg = load_config(args)
     st = read_status(cfg)
@@ -494,6 +510,7 @@ def status(args) -> int:
         print(f"  Website   heartbeat {w.get('heartbeat') or '-'}; {w.get('delivered', 0)} events delivered since start"
               + (f"; last delivery problem: {w.get('delivery')}" if w.get("delivery") else ""))
         print(f"  Outbox    {o.get('pending', 0)} waiting, {o.get('set_aside', 0)} refused")
+        print(f"  Advert    {advert_text(st.get('advert_at'), r.get('advert_position'))}")
         h = st.get("host")
         if isinstance(h, dict):
             print("  Computer  " + (

@@ -66,6 +66,11 @@ reports it to the club's website as it happens.
   until there is room. Net control's commands are always confirmed. It never answers a
   check-in during a net: the announcements name who is new, and the website shows the
   roll.
+- **It adverts once a day,** as a flood, so members' nodes learn its name and key and can send
+  it a direct message. Never while a net is open or due within 10 minutes, nor in its first two
+  minutes after starting; it counts an advert only once the node says it went, and tries a
+  failed one again after 10 minutes. The node's own location setting decides whether the
+  advert carries its position: `doctor` and `status` say which, and when the last one went.
 - **It never scopes its messages to a region.** Every repeater on MeshCore firmware 1.10 or
   later that lacks a region drops what is scoped to it, without a word, so the station stays
   unscoped, and treats a default scope saved on its node as a problem
