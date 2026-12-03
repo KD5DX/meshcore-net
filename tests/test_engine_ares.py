@@ -158,8 +158,10 @@ def test_nothing_else_opens_an_ares_net_or_runs_an_activated_one():
     r = ready()
     r.command("!net emergency 30", T0)  # KJ5HST is on the emergency list, and still refused
     assert r.engine.net is None and r.events("command")[-1].data["reason"] == "activation-only"
+    assert "on the club's net console, or by direct message" in r.answers()[-1][1]  # what the channel hears
     r.do(ConsoleCommand(1, "NET DRILL 30", "KJ5HST"))
-    assert r.events("console.command")[-1].data["reply"].startswith("ARES nets are activated by the Emergency")
+    assert r.events("console.command")[-1].data["reply"] == ("ARES nets are activated by an Emergency coordinator: on "
+                                                              "the club's net console, or by direct message to the station.")
     [a] = answers(press(r, "p1", "NET EMERGENCY 30"))
     assert not a.accepted and r.engine.net is None
     activate(r, at=T0 + MINUTE)
@@ -292,7 +294,7 @@ def test_only_a_coordinator_runs_an_activated_net_from_the_console():
     # The coordinator may not open one the old way either: only NET ACTIVATE does.
     r = ready()
     result = console(r, 1, "NET EMERGENCY 30")
-    assert r.engine.net is None and result["reply"].startswith("ARES nets are activated by the Emergency")
+    assert r.engine.net is None and result["reply"].startswith("ARES nets are activated by an Emergency coordinator")
 
 
 def test_a_website_older_than_1_8_never_activates_from_the_console():
