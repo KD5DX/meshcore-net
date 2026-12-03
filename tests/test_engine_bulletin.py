@@ -112,19 +112,19 @@ def test_each_item_is_its_own_question_but_the_same_one_twice_in_a_minute_is_not
     assert len(texts(r)) == 4
 
 
-def test_news_n_out_of_range_or_not_a_number_says_how():
+def test_news_n_out_of_range_or_not_a_number_says_how_even_just_after_the_list():
     r = run()
+    r.command("!net news")
     r.command("!net news 6")
-    r.now += MINUTE
     r.command("!net news two")
-    assert texts(r) == ["@KJ5HST Usage: !net news [1-5]"] * 2
+    assert texts(r)[1:] == ["@KJ5HST Usage: !net news [1-5]"] * 2
 
 
 def test_no_bulletin_or_no_news_is_said_as_such():
     r = Run()
     r.command("!net news")
-    r.command("!net news 1")  # the same answer, within the minute: not said again
-    assert texts(r) == ["@KJ5HST News is not available right now."]
+    r.command("!net news 1")
+    assert texts(r) == ["@KJ5HST News is not available right now."] * 2
     r = run(news=[])
     r.command("!net news")
     assert texts(r) == ["@KJ5HST No news."]

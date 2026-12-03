@@ -912,22 +912,22 @@ class Engine:
 
     def _news(self, sender: str, who: str, arg: str | None, now: int) -> list[Action]:
         """``!net news``: the headlines' lead topics, numbered, in one message. ``!net news N``:
-        that one's whole headline, shortened to fit, and its link. Each N is its own question,
-        so someone reading through them is not told to wait a minute."""
+        that one's whole headline, shortened to fit, and its link. Each N, a wrong one included,
+        is its own question, so someone reading through them is not told to wait a minute."""
         news = self.bulletin.news if self.bulletin else None
+        key = "NEWS" if arg is None else f"NEWS {arg[:10].upper()}"
         if news is None:
-            return self._answer(sender, who, "NEWS", NEWS_UNAVAILABLE, now)
+            return self._answer(sender, who, key, NEWS_UNAVAILABLE, now)
         if not news:
-            return self._answer(sender, who, "NEWS", NO_NEWS, now)
+            return self._answer(sender, who, key, NO_NEWS, now)
         if arg is None:
             items = [f"{i} {n.headline}" for i, n in enumerate(news, 1)]
-            return self._answer(sender, who, "NEWS", "News: {news}", now, lists={"news": items})
+            return self._answer(sender, who, key, "News: {news}", now, lists={"news": items})
         if not arg.isdigit() or not 1 <= int(arg) <= len(news):
-            return self._answer(sender, who, "NEWS", f"Usage: !net news [1-{len(news)}]", now)
+            return self._answer(sender, who, key, f"Usage: !net news [1-{len(news)}]", now)
         n = news[int(arg) - 1]
         link = " " + n.url.removeprefix("https://")
-        return self._answer(sender, who, f"NEWS {int(arg)}", shorten(n.title, self._room(who) - len(link.encode())) + link,
-                            now)
+        return self._answer(sender, who, key, shorten(n.title, self._room(who) - len(link.encode())) + link, now)
 
     def _events(self, sender: str, who: str, verb: str, now: int) -> list[Action]:
         """``!net event``: the next net or event, with where. ``!net events``: as many of the
