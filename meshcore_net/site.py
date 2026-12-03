@@ -1,6 +1,6 @@
 """The site adapter: the station's side of contract v1 (docs/contract/CONTRACT.md).
 
-``Site`` makes the four calls (config, events, heartbeat, register), signed with the
+``Site`` makes the calls (config, events, heartbeat, register, commands, bulletin), signed with the
 station key or carrying a token. ``Delivery`` empties the outbox into ``POST /events``, in
 order, and does what the contract's status table says for each answer:
 
@@ -135,6 +135,11 @@ class Site:
     async def commands(self) -> Answer:
         """Commands an officer queued for this station on the website's console."""
         return await self.call("GET", "commands")
+
+    async def bulletin(self) -> Answer:
+        """The news and the club's coming nets and events (contract 1.9). A site before 1.9
+        answers 404."""
+        return await self.call("GET", "bulletin")
 
     async def heartbeat(self, body: dict) -> Answer:
         return await self.call("POST", "heartbeat", {"schema": SCHEMA, "station": self.station, "version": __version__,

@@ -50,6 +50,8 @@ class FakeSite:
         self.console: list[dict] = []  # commands queued on the website's console
         self.has_console = True
         self.command_polls = 0
+        self.bulletin_body: dict | None = None  # None: a website before contract 1.9 (404)
+        self.bulletin_polls = 0
 
     async def config(self, etag=None):
         if self.down:
@@ -86,6 +88,14 @@ class FakeSite:
             return Answer(404, {"error": "not-found"})
         done = {e["data"]["id"] for e in self.stored.values() if e["type"] == "console.command"}
         return Answer(200, {"schema": 1, "commands": [c for c in self.console if c["id"] not in done]})
+
+    async def bulletin(self):
+        self.bulletin_polls += 1
+        if self.down:
+            return Answer(0, error="unreachable")
+        if self.bulletin_body is None:
+            return Answer(404, {"error": "not-found"})
+        return Answer(200, self.bulletin_body)
 
     async def close(self):
         pass
