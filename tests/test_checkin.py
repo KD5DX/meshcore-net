@@ -3,7 +3,8 @@ import asyncio
 import pytest
 from meshcore.reader import MessageReader
 
-from meshcore_net.checkin import (callsigns, find_grid, grid_center, identify, is_checkin, location, message_id,
+from meshcore_net.checkin import (callsigns, find_grid, grid_center, has_position, identify, is_checkin, location,
+                                  message_id,
                                   meshcore_hash, round_position, split_sender)
 
 TAG = "#MCARCNET"
@@ -104,6 +105,19 @@ def test_location_grid_wins_then_advert_rounded():
     assert location("GN All", (0.0, 0.0)) is None          # MeshCore's "no position"
     assert location("GN All", (None, None)) is None
     assert location("GN All") is None
+
+
+def test_a_position_out_of_range_or_not_a_number_is_no_position():
+    # The garbled advert heard on 2026-12-02 (event 1221, set aside by contract v1).
+    assert not has_position(30.194864, -668.171368)
+    assert location("GN All", (30.194864, -668.171368)) is None
+    assert not has_position(91.0, -98.8) and not has_position(-90.5, -98.8)
+    assert not has_position(29.3, 180.01) and not has_position(29.3, -180.01)
+    assert not has_position(float("nan"), -98.8) and not has_position(29.3, float("inf"))
+    assert not has_position(True, -98.8) and not has_position("29.3", -98.8)
+    # The limits themselves are positions, as contract v1 has them.
+    assert has_position(90, 180) and has_position(-90.0, -180.0)
+    assert has_position(29.3612, -98.8789)
 
 
 def test_rounding_matches_javascript():
