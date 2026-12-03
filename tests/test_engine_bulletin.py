@@ -183,6 +183,13 @@ def test_a_long_title_drops_the_place_first_then_is_shortened():
     assert fits(events) and events.endswith("…")
 
 
+def test_a_title_that_fits_alone_is_kept_whole_and_the_place_left_off():
+    title = "Medina County Amateur Radio Corporation Winter Hamfest, Swap Meet and Tailgate"  # with the place, 171 bytes
+    r = run(events=[timed(central(2026, 12, 8, 19), title, "Castroville Regional Park Pavilion, Alsace Ave")])
+    r.command("!net event")
+    assert texts(r) == [f"@KJ5HST Next: Tue 12/8 7:00 PM {title}"]
+
+
 def test_no_bulletin_no_events_left_or_a_stale_one():
     r = Run()
     r.command("!net event")
