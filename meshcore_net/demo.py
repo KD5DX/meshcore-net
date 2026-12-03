@@ -102,6 +102,9 @@ class DemoSite:
     async def commands(self) -> Answer:
         return Answer(200, {"schema": 1, "commands": []})
 
+    async def bulletin(self) -> Answer:
+        return Answer(404, {"error": "not-found"})  # no news or events in a demo: they answer "not available"
+
     async def close(self) -> None:
         pass
 
