@@ -14,6 +14,9 @@ Around it run:
   a 304);
 - the **heartbeat**, every 30 seconds, outside the outbox, which also writes
   ``status.json`` for ``meshcorenet status``;
+- the **bulletin poll**, every hour (5 minutes after a failure): the website's news and coming
+  events (contract 1.9), for ``!net news`` and ``!net events``. The last good copy is kept in the
+  store, so the commands answer from it while the website is away;
 - the **command poll**, every 10 seconds: commands officers queued on the website's
   console, which go into the queue like a command heard on the channel (a website without the console
   answers 404, and the station then asks only every 5 minutes);
@@ -53,7 +56,8 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .engine import (Adverted, ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log,
+from .bulletin import Bulletin, BulletinError
+from .engine import (Adverted, BulletinUpdate, ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log,
                      PanelAnswer, PanelCommand, PanelSay, Reply, SelfAdvert, Send, Sent, Silence, Tick)
 from .hostsleep import SleepRecord, SleepWatch, span
 from .localconfig import LocalConfig
@@ -71,6 +75,8 @@ CONFIG_POLL_S = 300
 HEARTBEAT_S = 30
 COMMANDS_POLL_S = 10
 COMMANDS_BACKOFF_S = 300  # the website has no console (404): ask again in 5 minutes
+BULLETIN_POLL_S = 3600
+BULLETIN_RETRY_S = 300  # the website did not answer, or answered something unreadable
 SEND_GAP_S = 2.0
 HOLD_WHILE_DOWN_S = 120
 IDLE_DELIVERY_S = 30
@@ -236,12 +242,15 @@ class Station:
                  tick_s: float = TICK_S, config_poll_s: float = CONFIG_POLL_S, heartbeat_s: float = HEARTBEAT_S,
                  send_gap_s: float = SEND_GAP_S, commands_poll_s: float = COMMANDS_POLL_S,
                  commands_backoff_s: float = COMMANDS_BACKOFF_S, sleep_watch: SleepWatch | None = None,
-                 commit: Callable[[], str | None] = source_commit):
+                 commit: Callable[[], str | None] = source_commit, bulletin_poll_s: float = BULLETIN_POLL_S,
+                 bulletin_retry_s: float = BULLETIN_RETRY_S):
         self.cfg = cfg
         self.clock = clock
         self.clock_synced = clock_synced
         self.tick_s, self.config_poll_s, self.heartbeat_s = tick_s, config_poll_s, heartbeat_s
         self.commands_poll_s, self.commands_backoff_s = commands_poll_s, commands_backoff_s
+        self.bulletin_poll_s, self.bulletin_retry_s = bulletin_poll_s, bulletin_retry_s
+        self.bulletin: Bulletin | None = None  # the last good copy, as the engine has it
         self.store = store or Store(cfg.db_file)
         if site is None:
             key = None if cfg.token and not cfg.key_file.exists() else StationKey.load(cfg.key_file)
@@ -456,6 +465,70 @@ class Station:
             log.warning("no config yet: retrying in %d s", FIRST_CONFIG_RETRY_S)
             await asyncio.sleep(FIRST_CONFIG_RETRY_S)
 
+    # ---- the website's bulletin (contract 1.9) -----------------------------------------------
+
+    def cached_bulletin(self) -> Bulletin | None:
+        raw = self.store.get("bulletin")
+        if not raw:
+            return None
+        try:
+            return Bulletin.parse(json.loads(raw))
+        except (BulletinError, ValueError) as e:
+            log.error("the saved copy of the website's bulletin no longer reads (%s); waiting for a fresh one", e)
+            return None
+
+    async def fetch_bulletin(self) -> tuple[Bulletin | None, str]:
+        """A new bulletin from the website (merged with the news this station has, when the
+        website could not read the feed), or None; and how it went: ``ok``, ``missing`` (a
+        website before 1.9) or ``failed``."""
+        a = await self.site.bulletin()
+        if a.status in (404, 405):
+            return None, "missing"
+        if a.status != 200:
+            log.debug("bulletin: %s", a.reason)
+            return None, "failed"
+        try:
+            fresh = Bulletin.parse(a.body)
+        except BulletinError as e:
+            log.error("the website's bulletin is not what contract 1.9 promises (%s); keeping the copy this station "
+                      "has", e)
+            return None, "failed"
+        if fresh.dropped:
+            log.warning("the website's bulletin had %d malformed item(s); they were left out", fresh.dropped)
+        if fresh.news is None:
+            log.info("the website could not read the news just now; keeping the news this station has")
+        return fresh.merged(self.bulletin), "ok"
+
+    def use_bulletin(self, b: Bulletin) -> None:
+        """Keep ``b`` in the store and hand it to the engine."""
+        if not b.same_content(self.bulletin):
+            log.info("the website's bulletin: %s headline(s), %d coming net(s) and event(s)",
+                     "no" if b.news is None else len(b.news), len(b.events))
+        self.bulletin = b
+        self.store.put("bulletin", json.dumps(b.to_json(), separators=(",", ":"), ensure_ascii=False))
+        self.put(BulletinUpdate(b))
+
+    async def _poll_bulletin(self) -> None:
+        missing = failed = False
+        while True:
+            b, how = await self.fetch_bulletin()
+            wait = self.bulletin_poll_s
+            if b is not None:
+                self.use_bulletin(b)
+                missing = failed = False
+            elif how == "missing":
+                if not missing:
+                    log.info("the website has no bulletin (a site before contract 1.9): !net news and !net events "
+                             "answer \"not available\"; asking again every %d minutes", self.bulletin_poll_s // 60)
+                missing = True
+            else:
+                if not failed:
+                    log.warning("could not fetch the website's bulletin; keeping the copy this station has, and "
+                                "trying again in %d minutes", self.bulletin_retry_s // 60)
+                failed = True
+                wait = self.bulletin_retry_s
+            await asyncio.sleep(wait)
+
     # ---- the loops --------------------------------------------------------------------------
 
     async def _tick(self) -> None:
@@ -582,6 +655,9 @@ class Station:
         self._panel_hook("attach", lambda panel: panel.attach())  # before the first input: it misses nothing
         self.radio.use_channel(cfg.channel)
         self.handle(Tick(clock_synced=self.clock_synced()), self.now_ms())
+        self.bulletin = self.cached_bulletin()
+        if self.bulletin is not None:
+            self.handle(BulletinUpdate(self.bulletin), self.now_ms())
         fresh = await self.fetch_config()
         if fresh is not None:
             self.radio.use_channel(fresh.channel)
@@ -589,7 +665,7 @@ class Station:
         self.write_status()
         loops = {"input": self._consume, "clock": self._tick, "radio": self.radio.run, "transmitter": self.tx.run,
                  "delivery": self._deliver, "heartbeat": self._heartbeat, "config": self._poll_config,
-                 "commands": self._poll_commands, "sleep": self.sleep.run}
+                 "commands": self._poll_commands, "bulletin": self._poll_bulletin, "sleep": self.sleep.run}
         return [asyncio.create_task(self._supervise(name, loop), name=name) for name, loop in loops.items()]
 
     async def _start_panel(self) -> None:

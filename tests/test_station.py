@@ -504,6 +504,112 @@ def test_a_website_without_the_console_is_asked_only_every_few_minutes(tmp_path)
     asyncio.run(t())
 
 
+# ---- the website's bulletin (contract 1.9) ------------------------------------------------------
+
+def bulletin_body(news=("TCP/IP over the air", "Open Source AMBE"), events=1) -> dict:
+    at = int((T0 + 30 * MINUTE) * 1000)
+    return {"schema": 1, "generated_at": int(T0 * 1000),
+            "news": None if news is None else [{"headline": h, "title": f"{h}, more", "url": f"https://hamweekly.com/{i}/"}
+                                               for i, h in enumerate(news, 1)],
+            "events": [{"at": at + i * 60_000, "until": at + i * 60_000, "all_day": False, "title": f"Net {i}",
+                        "where": None} for i in range(events)]}
+
+
+def sent_texts(radio: FakeRadio) -> list[str]:
+    return [text for text, _ in radio.channel_sends]
+
+
+def test_the_bulletin_is_fetched_at_start_kept_and_read_out(tmp_path):
+    async def t():
+        site, radio = FakeSite(), FakeRadio()
+        site.bulletin_body = bulletin_body()
+        st = make(tmp_path, Clock(), site, radio)
+        tasks = await st.start()
+        await until(lambda: st.engine.bulletin is not None and radio.status.connected)
+        assert json.loads(st.store.get("bulletin"))["news"][0]["headline"] == "TCP/IP over the air"
+        command(st, "!net news", int(T0) - 100)
+        command(st, "!net event", int(T0) - 99)
+        await until(lambda: len(radio.channel_sends) == 2)
+        assert sent_texts(radio) == ["@KJ5HST News: 1 TCP/IP over the air 2 Open Source AMBE",
+                                     "@KJ5HST Next: Mon 12/7 8:00 PM Net 0"]
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_with_the_website_down_the_commands_answer_from_the_saved_bulletin(tmp_path):
+    async def t():
+        site = FakeSite()
+        site.bulletin_body = bulletin_body()
+        store = Store(tmp_path / "station.db")
+        st = make(tmp_path, Clock(), site, FakeRadio(), store=store)
+        tasks = await st.start()
+        await until(lambda: st.store.get("bulletin"))
+        await stop(tasks)
+        site.down = True
+        radio = FakeRadio()
+        st = make(tmp_path, Clock(), site, radio, store=store)
+        tasks = await st.start()
+        assert st.engine.bulletin is not None  # from the store, before any fetch
+        await until(lambda: radio.status.connected)
+        command(st, "!net news 2", int(T0) - 100)
+        await until(lambda: radio.channel_sends)
+        assert sent_texts(radio) == ["@KJ5HST Open Source AMBE, more hamweekly.com/2/"]
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_bulletin_without_news_keeps_the_news_the_station_had(tmp_path, caplog):
+    async def t():
+        site = FakeSite()
+        site.bulletin_body = bulletin_body()
+        st = make(tmp_path, Clock(), site, FakeRadio(), bulletin_poll_s=0.02)
+        tasks = await st.start()
+        await until(lambda: st.engine.bulletin is not None)
+        site.bulletin_body = bulletin_body(news=None, events=3)
+        await until(lambda: len(st.engine.bulletin.events) == 3)
+        assert [n.headline for n in st.engine.bulletin.news] == ["TCP/IP over the air", "Open Source AMBE"]
+        assert json.loads(st.store.get("bulletin"))["news"][1]["headline"] == "Open Source AMBE"
+        await stop(tasks)
+    caplog.set_level("INFO", logger="meshcorenet")
+    asyncio.run(t())
+    assert "could not read the news just now" in caplog.text
+
+
+def test_a_website_before_1_9_is_logged_once_and_the_commands_say_not_available(tmp_path, caplog):
+    async def t():
+        site, radio = FakeSite(), FakeRadio()
+        st = make(tmp_path, Clock(), site, radio, bulletin_poll_s=0.01)
+        tasks = await st.start()
+        await until(lambda: site.bulletin_polls >= 5 and radio.status.connected)
+        command(st, "!net events", int(T0) - 100)
+        await until(lambda: radio.channel_sends)
+        assert sent_texts(radio) == ["@KJ5HST Events are not available right now."]
+        await stop(tasks)
+    caplog.set_level("INFO", logger="meshcorenet")
+    asyncio.run(t())
+    assert caplog.text.count("has no bulletin") == 1
+
+
+def test_a_failed_fetch_keeps_the_bulletin_and_is_tried_again_sooner(tmp_path, caplog):
+    async def t():
+        site = FakeSite()
+        site.bulletin_body = bulletin_body()
+        st = make(tmp_path, Clock(), site, FakeRadio(), bulletin_poll_s=60, bulletin_retry_s=0.01)
+        tasks = await st.start()
+        await until(lambda: st.engine.bulletin is not None)
+        await stop(tasks)
+        site.bulletin_body = {"schema": 2}
+        st = make(tmp_path, Clock(), site, FakeRadio(), store=st.store, bulletin_poll_s=60, bulletin_retry_s=0.01)
+        polls = site.bulletin_polls
+        tasks = await st.start()
+        await until(lambda: site.bulletin_polls >= polls + 3)  # the retry, not the hourly wait
+        assert [n.headline for n in st.engine.bulletin.news] == ["TCP/IP over the air", "Open Source AMBE"]
+        await stop(tasks)
+    asyncio.run(t())
+    assert "not what contract 1.9 promises" in caplog.text
+    assert caplog.text.count("could not fetch the website's bulletin") == 1
+
+
 def test_the_heartbeat_says_what_the_station_cannot_do(tmp_path):
     """Contract 1.2: the channel, the radio's problem, the commit and settings it runs, the sleeps."""
     async def t():
