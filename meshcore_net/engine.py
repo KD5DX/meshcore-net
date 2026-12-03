@@ -12,7 +12,8 @@ by a member's ``!net`` command on the net channel, or from the website's console
 emergency net takes a callsign on the website's emergency net control list, to open it and
 to extend, close or stop it.
 
-The station answers ``!net`` commands on the channel, within airtime limits: a question or
+The station answers ``!net`` commands on the channel, within airtime limits (``news``, ``event`` and
+``events`` read the website's bulletin, ``bulletin.py``): a question or
 a refusal is answered once per sender per command word a minute, and there are at most 6
 answers a minute. The request that finds the 6 used up gets one "busy" notice, and then
 nothing until there is room again. It never answers a check-in during a net. Commands and
@@ -31,11 +32,14 @@ from __future__ import annotations
 
 import copy
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import Any, Union
+from zoneinfo import ZoneInfo
 
 from . import schedule
-from .announce import MESSAGE_MAX_BYTES, channel_bytes, chunk, format_until, render
+from .announce import MESSAGE_MAX_BYTES, channel_bytes, chunk, format_until, render, shorten
 from .auth import NOT_AN_OPERATOR, operator_call
+from .bulletin import Bulletin, Event
 from .checkin import (QUOTES, callsigns, find_grid, has_position, identify, is_checkin, location, message_id,
                       split_sender)
 from .contract import EPOCH_MS_MAX, EPOCH_MS_MIN
@@ -78,10 +82,11 @@ ADVERT_SETTLE = 2 * MINUTE  # none this soon after the station starts: the radio
 ADVERT_QUIET_BEFORE = 10 * MINUTE  # none this close to a scheduled net's opening, which has the air first
 
 CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP")  # these take a member's callsign
-HELP = ("Cmds: !net open|exercise|emergency [min], extend min, close, stop, status, rollcall, help. "
+# Exactly 160 bytes as "KD5DX NetBot: @KJ5HST Cmds: ...", so it has no room for "news [n], event(s)".
+HELP = ("Cmds: !net open|exercise|emergency [min], extend min, close, stop, status, rollcall, news, events, help. "
         "Check in: !net qni CALL NAME CITY")
 # The same with ARES nets turned off on the website (contract 1.6): only the verbs that work.
-HELP_NO_ARES = ("Cmds: !net open [min], extend min, close, stop, status, rollcall, help. "
+HELP_NO_ARES = ("Cmds: !net open [min], extend min, close, stop, status, rollcall, news [n], event(s), help. "
                 "Check in: !net qni CALL NAME CITY")
 ARES_VERBS = ("DRILL", "EMERGENCY")  # the verbs that open an ARES net: an EmCom exercise, an emergency net
 # While an emergency net (or an EmCom exercise, the drill kind) is open, help and status say so
@@ -120,6 +125,14 @@ PURPOSE_MAX = 100
 ACTIVATE_USAGE = "Usage: !net activate <passcode> emergency|exercise <net control callsign> [minutes] [purpose]"
 STALE_TEXT = "That message is more than 10 minutes old, or your radio's clock is wrong: send it again."
 NET_CONTROL_VERBS = ("EXTEND", "CLOSE", "STOP", "STATUS", "ROLLCALL", "ROSTER")
+# The website's bulletin (contract 1.9): anyone may ask, at any time, as for status.
+NEWS_UNAVAILABLE = "News is not available right now."
+NO_NEWS = "No news."
+EVENTS_UNAVAILABLE = "Events are not available right now."
+NO_EVENTS = "No events coming up."
+# A bulletin older than this no longer covers the coming days (the website sends 31 days of
+# them): with nothing left in it, "not available" is the truth, not "no events".
+BULLETIN_STALE = 30 * 24 * 60 * MINUTE
 
 
 # ---- inputs ---------------------------------------------------------------------------------
@@ -189,6 +202,12 @@ class ConfigUpdate:
 
 
 @dataclass(frozen=True)
+class BulletinUpdate:
+    """The website's news and coming events (contract 1.9), as the station last fetched them."""
+    bulletin: Bulletin
+
+
+@dataclass(frozen=True)
 class Health:
     """What the runner knows about the radio and the website, for ``!net status``."""
     radio: str = "ok"
@@ -228,7 +247,7 @@ class PanelSay:
 
 
 Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent, Adverted,
-              PanelCommand, PanelSay]
+              PanelCommand, PanelSay, BulletinUpdate]
 
 
 # ---- actions --------------------------------------------------------------------------------
@@ -334,6 +353,7 @@ class Engine:
         self.config = config
         self.node_name = node_name or config.node_name
         self.health = Health()
+        self.bulletin: Bulletin | None = None  # not part of the state: the runner keeps it in the store
         self._pending: list[Action] = []
         self._started = now
         if state is None:
@@ -395,6 +415,8 @@ class Engine:
             self.config = inp.config
         elif isinstance(inp, Health):
             self.health = inp
+        elif isinstance(inp, BulletinUpdate):
+            self.bulletin = inp.bulletin
         else:
             raise TypeError(f"not an engine input: {inp!r}")
         return out
@@ -873,6 +895,10 @@ class Engine:
             calls = [c["station"] for c in self._visible(self.net["checkins"])]
             return out + self._answer(sender, who, verb, f"Roll call ({len(calls)}): {{calls}}", now,
                                       lists={"calls": calls})
+        if verb == "NEWS":
+            return out + self._news(sender, who, arg, now)
+        if verb in ("EVENT", "EVENTS"):
+            return out + self._events(sender, who, verb, now)
         if verb not in CONTROL:  # help, or a word the station does not know
             return out + self._answer(sender, who, "HELP", self._help(call), now,
                                       values={"bot": self.node_name, "url": self.config.live_url})
@@ -881,6 +907,78 @@ class Engine:
             replies = []  # the net's own opening or closing message is the answer
         answers = self._answer(sender, who, verb, replies[0], now, limited=not done) if replies else []
         return out + actions + answers
+
+    # ---- the website's bulletin: news and coming events (contract 1.9) -------------------------
+
+    def _news(self, sender: str, who: str, arg: str | None, now: int) -> list[Action]:
+        """``!net news``: the headlines' lead topics, numbered, in one message. ``!net news N``:
+        that one's whole headline, shortened to fit, and its link. Each N is its own question,
+        so someone reading through them is not told to wait a minute."""
+        news = self.bulletin.news if self.bulletin else None
+        if news is None:
+            return self._answer(sender, who, "NEWS", NEWS_UNAVAILABLE, now)
+        if not news:
+            return self._answer(sender, who, "NEWS", NO_NEWS, now)
+        if arg is None:
+            items = [f"{i} {n.headline}" for i, n in enumerate(news, 1)]
+            return self._answer(sender, who, "NEWS", "News: {news}", now, lists={"news": items})
+        if not arg.isdigit() or not 1 <= int(arg) <= len(news):
+            return self._answer(sender, who, "NEWS", f"Usage: !net news [1-{len(news)}]", now)
+        n = news[int(arg) - 1]
+        link = " " + n.url.removeprefix("https://")
+        return self._answer(sender, who, f"NEWS {int(arg)}", shorten(n.title, self._room(who) - len(link.encode())) + link,
+                            now)
+
+    def _events(self, sender: str, who: str, verb: str, now: int) -> list[Action]:
+        """``!net event``: the next net or event, with where. ``!net events``: as many of the
+        coming ones as fit in one message, and how many more."""
+        coming = self._coming(now)
+        if coming is None:
+            return self._answer(sender, who, verb, EVENTS_UNAVAILABLE, now)
+        if not coming:
+            return self._answer(sender, who, verb, NO_EVENTS, now)
+        room = self._room(who)
+        if verb == "EVENT":
+            e = coming[0]
+            head = f"Next: {self._when(e, short=False)} "
+            text = head + e.title + (f", {e.where}" if e.where else "")
+            if len(text.encode()) > room:
+                text = head + shorten(e.title, room - len(head.encode()))
+            return self._answer(sender, who, verb, text, now)
+        items = [f"{self._when(e, short=True)} {e.title}" for e in coming]
+        for shown in range(len(items), 0, -1):
+            more = f" +{len(items) - shown} more" if shown < len(items) else ""
+            text = "; ".join(items[:shown]) + more
+            if len(text.encode()) <= room:
+                return self._answer(sender, who, verb, text, now)
+        more = f" +{len(items) - 1} more" if len(items) > 1 else ""
+        return self._answer(sender, who, verb, shorten(items[0], room - len(more.encode())) + more, now)
+
+    def _coming(self, now: int) -> list[Event] | None:
+        """The bulletin's nets and events that have not begun (an all-day one: not ended), or
+        None when the station has no bulletin, or one too old to cover the coming days."""
+        b = self.bulletin
+        if b is None or (not any(e.until > now for e in b.events) and now - b.generated_at > BULLETIN_STALE):
+            return None
+        return [e for e in b.events if e.until > now]
+
+    def _room(self, who: str) -> int:
+        """The bytes an answer's text has, after the station's name and ``@WHO``."""
+        return MESSAGE_MAX_BYTES - channel_bytes(self.node_name, "@" + who + " ")
+
+    def _when(self, e: Event, *, short: bool) -> str:
+        """``Sun 12/6 7:00 PM`` (``short``: ``Sun 12/6 7PM``, ``7:30PM``); all day: ``Sat 6/27``,
+        or ``Sat 6/27-6/28`` over several days. In the club's time zone."""
+        tz = ZoneInfo(self.config.timezone)
+        t = datetime.fromtimestamp(e.at / 1000, tz)
+        day = f"{t:%a} {t.month}/{t.day}"
+        if e.all_day:
+            last = datetime.fromtimestamp((e.until - 1) / 1000, tz)
+            return day + (f"-{last.month}/{last.day}" if last.date() > t.date() else "")
+        hour, half = t.hour % 12 or 12, "AM" if t.hour < 12 else "PM"
+        if short:
+            return f"{day} {hour}{'' if t.minute == 0 else f':{t.minute:02d}'}{half}"
+        return f"{day} {hour}:{t.minute:02d} {half}"
 
     def _checkin_with_no_net(self, m: ChannelMessage, sender: str, now: int) -> list[Action]:
         """``!net qni`` with no net open: say so, and when the next one is."""

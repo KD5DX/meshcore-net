@@ -91,6 +91,24 @@ def chunk(prefix: str, items: list[str], max_bytes: int = MESSAGE_MAX_BYTES) -> 
     return out
 
 
+def shorten(text: str, max_bytes: int) -> str:
+    """``text`` within ``max_bytes`` UTF-8 bytes: whole if it fits, else cut after a word and
+    ended with ``…`` (inside a word only when the first word alone is too long). Empty when not
+    even ``…`` fits."""
+    if utf8_len(text) <= max_bytes:
+        return text
+    words = text.split(" ")
+    while len(words) > 1:
+        words.pop()
+        cut = " ".join(words).rstrip(" ,;:-") + "…"
+        if utf8_len(cut) <= max_bytes:
+            return cut
+    s = text
+    while s and utf8_len(s + "…") > max_bytes:
+        s = s[:-1]
+    return s + "…" if s else ""
+
+
 def format_until(epoch_ms: int, timezone: str) -> str:
     """A close time for people, as the website writes it: ``8:30 PM``."""
     t = datetime.fromtimestamp(epoch_ms / 1000, ZoneInfo(timezone))
