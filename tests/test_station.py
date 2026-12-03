@@ -14,7 +14,7 @@ import pytest
 
 from meshcore_net import runner as runner_mod
 from meshcore_net import site as site_mod
-from meshcore_net.engine import Advert, ChannelMessage, DirectMessage, Reply, Send
+from meshcore_net.engine import Advert, ChannelMessage, DirectMessage, Reply, SelfAdvert, Send
 from meshcore_net.hostsleep import SleepWatch
 from meshcore_net.localconfig import LocalConfig
 from meshcore_net.netconfig import example_json
@@ -105,6 +105,8 @@ class FakeRadio:
         self.on_change = lambda s: None
         self.raise_next = 0  # sends that raise, as a library or a vanished handle can
         self.fail_next = 0  # sends the node refuses (send_channel returns False)
+        self.adverts = 0  # the station's own adverts the node sent
+        self.advert_fails = 0  # adverts the node refuses
 
     def use_channel(self, name):
         self.channel = name
@@ -127,6 +129,13 @@ class FakeRadio:
 
     async def send_dm(self, key, text):
         self.replies.append((key, text))
+        return True
+
+    async def send_advert(self):
+        if self.advert_fails:
+            self.advert_fails -= 1
+            return False
+        self.adverts += 1
         return True
 
 
@@ -314,6 +323,31 @@ def test_the_transmitter_holds_while_the_node_is_away_and_silence_drops_the_queu
         tx.put(Send("four", 4))
         await until(lambda: len(radio.channel_sends) == 2)
         assert [s for s, _ in radio.channel_sends] == ["one", "four"]
+        task.cancel()
+    asyncio.run(t())
+
+
+def test_the_transmitter_sends_the_station_advert_and_says_whether_it_went():
+    async def t():
+        radio = FakeRadio()
+        radio.status.connected = True
+        told: list[bool] = []
+        tx = Transmitter(radio, gap_s=0, hold_s=0.05, on_advert=told.append)
+        task = asyncio.create_task(tx.run())
+        tx.put(SelfAdvert())
+        await until(lambda: told == [True])
+        assert radio.adverts == 1
+        radio.advert_fails = 1
+        tx.put(SelfAdvert())
+        await until(lambda: len(told) == 2)
+        assert told == [True, False] and radio.adverts == 1
+        radio.status.connected = False  # held, then dropped: not sent
+        tx.put(SelfAdvert())
+        await until(lambda: len(told) == 3)
+        assert told == [True, False, False]
+        tx.put(Send("one", 1))  # a channel message after an advert still goes
+        radio.status.connected = True
+        await until(lambda: radio.channel_sends)
         task.cancel()
     asyncio.run(t())
 

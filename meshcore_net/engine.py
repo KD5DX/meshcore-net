@@ -68,6 +68,14 @@ ANSWER_WINDOW = MINUTE
 ANSWERS_MAX = 6  # answers on the channel in any ANSWER_WINDOW, all senders together
 BUSY = "Busy: the station answers at most {max} requests a minute. Ask again in a minute."
 DM_POINTER_COOLDOWN = 10 * MINUTE  # a direct message's sender is pointed to the channel at most this often
+# The station's own advert: a flood advert once a day, so that nodes on the mesh know it (its name
+# and key) and can send it a direct message. Never while a net is open (it would compete with the
+# net for airtime), and only once the radio says it went; a failed one is tried again after
+# ADVERT_RETRY.
+ADVERT_EVERY = 24 * 60 * MINUTE
+ADVERT_RETRY = 10 * MINUTE
+ADVERT_SETTLE = 2 * MINUTE  # none this soon after the station starts: the radio's real state is not known yet
+ADVERT_QUIET_BEFORE = 10 * MINUTE  # none this close to a scheduled net's opening, which has the air first
 
 CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP")  # these take a member's callsign
 HELP = ("Cmds: !net open|exercise|emergency [min], extend min, close, stop, status, rollcall, help. "
@@ -195,6 +203,12 @@ class Sent:
 
 
 @dataclass(frozen=True)
+class Adverted:
+    """What became of the station's own advert (``SelfAdvert``): the radio sent it, or not."""
+    ok: bool
+
+
+@dataclass(frozen=True)
 class PanelCommand:
     """A button pressed on the station's own panel (panel.py). The PIN only says the device may
     use the panel; who pressed is ``by``, which must be on the club's net control list, and the
@@ -213,7 +227,7 @@ class PanelSay:
     by: str
 
 
-Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent,
+Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent, Adverted,
               PanelCommand, PanelSay]
 
 
@@ -243,6 +257,12 @@ class Silence:
 
 
 @dataclass(frozen=True)
+class SelfAdvert:
+    """Send the station's own advert as a flood, so that every node in range of a repeater learns
+    its name and key. The radio reports back with ``Adverted``."""
+
+
+@dataclass(frozen=True)
 class Emit:
     """An event for the website's outbox (contract v1, without ``seq``)."""
     type: str
@@ -264,7 +284,7 @@ class PanelAnswer:
     accepted: bool  # did what was asked
 
 
-Action = Union[Send, Reply, Silence, Emit, Log, PanelAnswer]
+Action = Union[Send, Reply, Silence, Emit, Log, PanelAnswer, SelfAdvert]
 
 
 def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | None]:
@@ -315,12 +335,13 @@ class Engine:
         self.node_name = node_name or config.node_name
         self.health = Health()
         self._pending: list[Action] = []
+        self._started = now
         if state is None:
             # "pins" is no longer used (contract 1.3); it stays so that older code still loads this state.
             self.s: dict[str, Any] = {"v": STATE_VERSION, "since": now, "handled": {}, "orphans": [], "pins": {},
                                       "nodes": {}, "published": {}, "net": None, "console": [], "commands": [],
                                       "answered": {}, "answers": [], "busy": False, "panel": [], "says": [],
-                                      "dms": []}
+                                      "dms": [], "advert_at": None, "advert_tried": None}
         else:
             if state.get("v") != STATE_VERSION:
                 raise ValueError(f"engine state version {state.get('v')!r} is not {STATE_VERSION}")
@@ -333,6 +354,8 @@ class Engine:
             self.s.setdefault("panel", [])  # state saved before the panel had controls
             self.s.setdefault("says", [])
             self.s.setdefault("dms", [])  # state saved before direct messages were commands again
+            self.s.setdefault("advert_at", None)  # ... and before the station sent adverts
+            self.s.setdefault("advert_tried", None)
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -363,6 +386,8 @@ class Engine:
             out += self._panel_say(inp, now)
         elif isinstance(inp, Sent):
             out.append(inp.record)
+        elif isinstance(inp, Adverted):
+            out += self._adverted(inp, now)
         elif isinstance(inp, Advert):
             out += self._advert(inp, now)
         elif isinstance(inp, ConfigUpdate):
@@ -392,7 +417,30 @@ class Engine:
         self.s["handled"] = {k: v for k, v in self.s["handled"].items() if v >= cutoff}
         self.s["answered"] = {k: v for k, v in self.s["answered"].items()
                               if now - v < (DM_POINTER_COOLDOWN if k.startswith("dm:") else ANSWER_COOLDOWN)}
-        return out
+        return out + self._self_advert(now)
+
+    def _self_advert(self, now: int) -> list[Action]:
+        """The daily advert, when it is due: none sent yet, or the last one ADVERT_EVERY ago. Not
+        in the station's first ADVERT_SETTLE, while a net is open or within ADVERT_QUIET_BEFORE of a
+        scheduled one, or while the radio is down; and not again within ADVERT_RETRY of a try the
+        radio has not confirmed."""
+        if self.net is not None or self.health.radio != "ok" or now - self._started < ADVERT_SETTLE:
+            return []
+        if any(o.opens_at - ADVERT_QUIET_BEFORE <= now < o.closes_at for o in self.config.occurrences):
+            return []
+        last, tried = self.s["advert_at"], self.s["advert_tried"]
+        if last is not None and now - last < ADVERT_EVERY:
+            return []
+        if tried is not None and now - tried < ADVERT_RETRY:
+            return []
+        self.s["advert_tried"] = now
+        return [SelfAdvert()]
+
+    def _adverted(self, inp: Adverted, now: int) -> list[Action]:
+        if inp.ok:
+            self.s["advert_at"] = now
+            return [Log("info", "sent the station's daily flood advert, so nodes on the mesh know it")]
+        return [Log("warning", f"the station's advert was not sent; trying again in {ADVERT_RETRY // MINUTE} min")]
 
     def _dealt_with(self, opens_at: int) -> bool:
         nid = schedule.net_id(self.station, opens_at)

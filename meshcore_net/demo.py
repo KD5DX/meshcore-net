@@ -30,7 +30,7 @@ from pathlib import Path
 from .localconfig import CONFIG_FILE, LocalConfig, PanelSettings, render
 from .panelauth import Secret, write_secret
 from .radio import RadioSettings, RadioStatus
-from .runner import Station
+from .runner import SEND_GAP_S, Station
 from .sim import DEFAULT_STATION, SCENARIOS, Scenario
 from .site import Answer
 from .store import Store
@@ -78,6 +78,10 @@ class DemoRadio:
     async def send_dm(self, key: str, text: str) -> bool:
         return True
 
+    async def send_advert(self) -> bool:
+        self.adverts = getattr(self, "adverts", 0) + 1
+        return True
+
 
 class DemoSite:
     """A website that hands out the scenario's config and keeps nothing it is sent."""
@@ -109,9 +113,11 @@ def build(scenario: Scenario, home: Path, port: int, clock: DemoClock, speed: fl
                       panel=PanelSettings(enabled=True, listen="lan" if lan else "local", port=port))
     # A tick at least every 10 seconds of the demo's time, as the simulator ticks.
     tick_s = max(0.01, min(1.0, 10 / speed))
+    # Sends 2 seconds apart in the demo's time, as on the air: the transmitter counts real seconds,
+    # so at 30x a real station's gap would put a minute of the demo between two messages.
     return Station(cfg, store=Store(home / "station.db"), site=DemoSite(DEFAULT_STATION, scenario.body),
                    radio=DemoRadio(scenario.config.node_name), clock=clock, clock_synced=lambda: True,
-                   tick_s=tick_s)
+                   tick_s=tick_s, send_gap_s=SEND_GAP_S / speed)
 
 
 async def advance(clock: DemoClock, to: float, speed: float, step_s: float = STEP_S) -> None:
