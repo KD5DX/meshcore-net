@@ -44,6 +44,23 @@ def console_batch(**data) -> dict:
     return body
 
 
+def opened_batch(**data) -> dict:
+    """Fixture batch 1 with its ``net.opened`` changed: each key set, or removed with DELETE."""
+    body = batch(0)
+    target = body["events"][0]["data"]
+    for k, v in data.items():
+        if v is DELETE:
+            target.pop(k, None)
+        else:
+            target[k] = v
+    return body
+
+
+# An ARES net a coordinator activated (1.7 record): an emergency net has no slug or date.
+ACTIVATED = dict(kind="emergency", net_slug=DELETE, date=DELETE, opened_by="KI5VKS", activated_by="KI5VKS",
+                 ncs="KG5OMX", purpose="Flooding on the Medina")
+
+
 # (body, the problems the website reports). Each line is the website's own wording; the
 # parity test below checks that against the website's code.
 CASES = [
@@ -83,6 +100,9 @@ CASES = [
     ("a command on the channel has no key (1.3)", mutated(1, 5, "data.key_fp", DELETE), []),
     ("a command's key, when there is one, is still hex", mutated(1, 5, "data.key_fp", "zz"),
      ["events[5].data.key_fp: is not in the expected format"]),
+    ("an activation by direct message names its node (1.8)", opened_batch(**ACTIVATED, activated_node="e1488e01aabb"),
+     []),
+    ("an activation from the console has no node (1.10)", opened_batch(**ACTIVATED), []),
     ("console command", console_batch(), []),
     ("console command with an empty reply", console_batch(reply=""), []),
     ("console command refused", console_batch(accepted=False), []),

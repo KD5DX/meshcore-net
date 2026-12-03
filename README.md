@@ -40,8 +40,13 @@ reports it to the club's website as it happens.
     `stop`, `status`, `rollcall`), from one node: the one heard with that callsign, or the one
     their first direct message comes from. The coordinator can hand it over
     (`!net ncs <passcode> <callsign>`) or close it (`!net close <passcode>`).
-  - Nobody opens one, or runs an activated one, on the channel, from the website's console or
-    from the panel. Anyone may still check in and ask `status` and `help`.
+  - A coordinator signed in to the club's website can also activate one from its net console
+    (`NET ACTIVATE emergency|exercise <net control callsign> [minutes] [purpose]`, contract
+    1.10), and extend, close or stop the activated net there. The website says which
+    coordinator is signed in; the station checks that callsign is on its coordinator list. The
+    passcode by direct message stays, because it works with the internet down.
+  - Nobody else opens one, or runs an activated one, on the channel, from the website's console
+    or from the panel. Anyone may still check in and ask `status` and `help`.
   - The passcode is kept on the station as a hash and masked (`••••`) in every event and log
     line. Five wrong tries from one node lock it out for 15 minutes, and a message more than 10
     minutes old does nothing. A MeshCore direct message carries only a short authentication
@@ -51,7 +56,7 @@ reports it to the club's website as it happens.
     and each handover (contract 1.7). Nothing here claims to follow any county's ARES SOP:
     each Emergency Coordinator writes their own. At mcarc.org ARES nets are off.
 - **Or from the club's website:** net control gets a net console there (for people who can edit
-  the website) with the same commands, except that it never opens an ARES net. The station asks the website for them every 10 seconds and runs
+  the website) with the same commands, except that only a coordinator opens an ARES net there. The station asks the website for them every 10 seconds and runs
   each one exactly as it would a command on the channel; a command not picked up within 2
   minutes expires.
 - **It keeps going.** With the internet down it runs from its cached schedule and delivers
