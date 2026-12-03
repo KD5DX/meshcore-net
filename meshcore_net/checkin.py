@@ -104,8 +104,15 @@ def round_position(n: float) -> float:
 
 
 def has_position(lat: float | None, lon: float | None) -> bool:
-    """MeshCore reports "no position" as 0, 0."""
-    return lat is not None and lon is not None and not (lat == 0 and lon == 0)
+    """Whether this is a real position. MeshCore reports "no position" as 0, 0. A garbled advert
+    can carry anything (one heard on 2026-12-02 said longitude -668), and contract v1 refuses an
+    event whose position is outside +-90 and +-180, so such a position counts as none: the node,
+    or a check-in from it, then goes to the website without one instead of being set aside."""
+    for v in (lat, lon):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False
+    # NaN and infinity fail these comparisons too.
+    return -90 <= lat <= 90 and -180 <= lon <= 180 and not (lat == 0 and lon == 0)
 
 
 def location(body: str, advert: tuple[float | None, float | None] | None = None) -> dict | None:

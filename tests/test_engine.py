@@ -310,6 +310,26 @@ def test_repeater_adverts_are_published_when_new_changed_or_a_day_old():
     r.assert_valid()
 
 
+def test_a_garbled_advert_position_is_sent_as_none_not_set_aside():
+    # Event 1221, 2026-12-02: a repeater advert with a control-character name and longitude -668.
+    r = Run()
+    r.do(Advert("1bd8d29f9c84" + "00" * 26, "\x12e0,$\x0cmvt5ker", "repeater", 30.194864, -668.171368,
+                1796243949000), T0)
+    seen = r.events("node.seen")
+    assert [(e.data["key"], e.data["lat"], e.data["lon"]) for e in seen] == [("1bd8d29f9c84", None, None)]
+    r.assert_valid()
+
+
+def test_a_check_in_from_a_node_with_a_garbled_position_still_reaches_the_website():
+    r = Run()
+    r.do(Advert("c0" + "22" * 31, "N1CALL Sam", "companion", 29.3477, -668.1))
+    r.until(T0)
+    r.say("N1CALL Sam: QNI Sam in Hondo", T0 + MINUTE)
+    msg = r.events("net.message")[-1].data
+    assert (msg["kind"], msg["station"], msg.get("loc")) == ("checkin", "N1CALL", None)
+    r.assert_valid()
+
+
 def test_an_advert_clock_in_1970_or_seconds_is_dropped_not_sent():
     r = Run()
     for i, bad in enumerate([1, 1796690000, 5_000_000_000_000]):
