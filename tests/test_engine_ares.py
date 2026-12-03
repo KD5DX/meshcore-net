@@ -205,3 +205,97 @@ def test_the_wording_names_the_net_control_and_the_purpose_and_a_long_purpose_ne
     out = activate(r, f"!net activate {MASK} emergency KJ5HST 60 " + " ".join(["word"] * 40))
     # 100 characters of purpose do not fit in 160 bytes with the rest: it goes, the message stays.
     assert [a.text for a in out if isinstance(a, Send)] == ["EMERGENCY NET open until 8:30 PM. Net control KJ5HST."]
+
+
+# ---- contract 1.10: a coordinator on the website's console ---------------------------------------
+# The website signs the officer in and sets ``by`` to the coordinator they are; the station checks
+# ``by`` against ``ares_coordinators`` and ``ares``, as it checks a direct message's node name.
+
+CONSOLE_USAGE = "Usage: NET ACTIVATE EMERGENCY|EXERCISE <net control callsign> [minutes] [purpose]"
+
+
+def console(r: Run, i: int, text: str, by: str = "KI5VKS", at: int | None = None) -> dict:
+    r.do(ConsoleCommand(i, text, by), r.now if at is None else at)
+    return r.events("console.command")[-1].data
+
+
+def test_a_coordinator_activates_from_the_console_and_the_net_has_no_node():
+    r = ready()
+    result = console(r, 1, "NET ACTIVATE EMERGENCY KJ5HST 90 Flooding on the Medina")
+    [opened] = r.events("net.opened")
+    assert {k: opened.data.get(k) for k in ("kind", "opened_by", "activated_by", "ncs", "ncs_node", "purpose")} == {
+        "kind": "emergency", "opened_by": "KI5VKS", "activated_by": "KI5VKS", "ncs": "KJ5HST", "ncs_node": NCS,
+        "purpose": "Flooding on the Medina"}
+    assert "activated_node" not in opened.data  # no direct message, so no node: the website signed them in
+    assert (result["by"], result["accepted"]) == ("KI5VKS", True)
+    assert result["reply"] == "Emergency net open until 9:00 PM. Net control KJ5HST, node a1b2c3d4e5f6."
+    assert any(isinstance(a, Send) and a.text.startswith("EMERGENCY NET open") for _, a in r.log)
+    assert r.events("command") == []  # a console command is reported as console.command only
+    # The net control then runs it by direct message, as after an activation by direct message.
+    out = dm(r, NCS, "!net extend 15", at=T0 + MINUTE)
+    assert replies(out) and len(r.events("net.changed")) == 1
+    r.assert_valid()
+
+
+def test_an_exercise_from_the_console_and_a_net_control_whose_node_is_not_known_yet():
+    r = Run(ares(), now=T0)
+    result = console(r, 1, "!net activate exercise n5vys")
+    [opened] = r.events("net.opened")
+    assert (opened.data["kind"], opened.data["ncs"], opened.data.get("ncs_node")) == ("drill", "N5VYS", None)
+    assert result["accepted"] and result["reply"].endswith("Net control N5VYS: their first direct message fixes their node.")
+    r.assert_valid()
+
+
+def test_the_console_refuses_an_activation_and_says_why():
+    r = ready()
+    result = console(r, 1, "NET ACTIVATE EMERGENCY KJ5HST", by="KJ5HST")  # on the emergency list, not a coordinator
+    assert r.engine.net is None and not result["accepted"]
+    assert result["reply"] == "KJ5HST is not an Emergency coordinator, so cannot activate an ARES net."
+    r = Run(ares(ares=False), now=T0)
+    result = console(r, 1, "NET ACTIVATE EMERGENCY KJ5HST")
+    assert r.engine.net is None and (result["reply"], result["accepted"]) == ("ARES nets are turned off for this station.", False)
+    for i, bad in enumerate(("NET ACTIVATE", "NET ACTIVATE picnic KJ5HST", "NET ACTIVATE emergency 12345",
+                             "NET ACTIVATE emergency KJ5HST 9999", f"NET ACTIVATE {MASK} emergency KJ5HST"), start=2):
+        r = ready()
+        result = console(r, i, bad)
+        assert r.engine.net is None and (result["reply"], result["accepted"]) == (CONSOLE_USAGE, False), bad
+    r = ready()
+    console(r, 1, "NET ACTIVATE EXERCISE KJ5HST")
+    result = console(r, 2, "NET ACTIVATE EMERGENCY KJ5HST", at=T0 + MINUTE)
+    assert result["reply"].startswith("Already open:") and not result["accepted"]
+    assert len(r.events("net.opened")) == 1
+    r.assert_valid()
+
+
+def test_a_coordinator_extends_closes_and_stops_the_activated_net_from_the_console():
+    r = ready()
+    activate(r)  # by direct message; KI5VKS is not on the emergency list (KJ5HST is)
+    result = console(r, 1, "NET EXTEND 15", at=T0 + MINUTE)
+    assert result["accepted"] and len(r.events("net.changed")) == 1
+    result = console(r, 2, "NET CLOSE", at=T0 + 2 * MINUTE)
+    assert result["accepted"] and r.engine.net is None
+    assert r.events("net.closed")[-1].data["status"] == "closed_early"
+    r = ready()
+    console(r, 1, "NET ACTIVATE EXERCISE KJ5HST 30")
+    result = console(r, 2, "NET STOP", at=T0 + MINUTE)
+    assert result["accepted"] and r.events("net.closed")[-1].data["status"] == "stopped"
+    r.assert_valid()
+
+
+def test_only_a_coordinator_runs_an_activated_net_from_the_console():
+    r = ready()
+    activate(r)
+    for i, by in enumerate(("KJ5HST", "KD5DX"), start=1):  # the net control and an operator: by direct message
+        result = console(r, i, "NET CLOSE", by=by, at=T0 + i * MINUTE)
+        assert r.engine.net is not None and not result["accepted"]
+        assert result["reply"] == "This net is run by its net control by direct message.", by
+    # The coordinator may not open one the old way either: only NET ACTIVATE does.
+    r = ready()
+    result = console(r, 1, "NET EMERGENCY 30")
+    assert r.engine.net is None and result["reply"].startswith("ARES nets are activated by the Emergency")
+
+
+def test_a_website_older_than_1_8_never_activates_from_the_console():
+    r = Run(config(occurrences=[], ares=True), now=T0)  # no ares_coordinators: the rules before 1.8
+    result = console(r, 1, "NET ACTIVATE EMERGENCY KJ5HST")
+    assert r.engine.net is None and not result["accepted"]
