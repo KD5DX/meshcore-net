@@ -106,10 +106,12 @@ NOT_EMERGENCY_CONTROL = "not-emergency-control"  # a ``command`` event's reason 
 EMERGENCY_ONLY = "Emergency nets are limited to the club's emergency net control list."
 ARES_OFF = "ares-off"  # a ``command`` event's reason (contract 1.6)
 ARES_OFF_TEXT = "ARES nets are turned off for this station."
-# With a website from contract 1.8, an ARES net opens only on the Emergency Coordinator's
-# direct message, and its net control runs it by direct message too.
+# With a website from contract 1.8, an ARES net opens only when an Emergency coordinator
+# activates it: by direct message, or (1.10) on the website's net console. Its net control runs
+# it by direct message.
 ACTIVATION_ONLY = "activation-only"
-ACTIVATION_ONLY_TEXT = "ARES nets are activated by the Emergency Coordinator, by direct message to the station."
+ACTIVATION_ONLY_TEXT = ("ARES nets are activated by an Emergency coordinator: on the club's net console, or by "
+                        "direct message to the station.")
 BY_DM = "net-control-by-dm"
 BY_DM_TEXT = "This net is run by its net control by direct message."
 REFUSED = {
