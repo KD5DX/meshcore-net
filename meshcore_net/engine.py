@@ -1197,24 +1197,28 @@ class Engine:
     def _panel_say(self, say: PanelSay, now: int) -> list[Action]:
         """Say something on the channel from the panel. Never through ``_say``: that needs an open
         net, fills templates, and counts against a net's announcements, so Says would silence
-        them. Too long is refused, never cut."""
+        them. Too long is refused, never cut.
+
+        The callsign of whoever typed it goes on the air in front of the text ("MCARC NetBot:
+        KJ5HST: Club party at 11"), so listeners know who is speaking through the station."""
         again = self._panel_again(say.req_id)
         if again is not None:
             return [again]
         by = say.by.strip().upper()[:20]
-        text = say.text.strip()
+        typed = say.text.strip()
+        text = f"{by}: {typed}"  # what goes on the air, after the station's name
         self.s["says"] = [t for t in self.s["says"] if now - t < MINUTE]
         size = channel_bytes(self.node_name, text)
         refusal = None
         if by not in self.config.operators:
             refusal = self._not_operator(by)
-        elif not text:
+        elif not typed:
             refusal = "There is nothing to say."
-        elif any(ord(c) < 32 or ord(c) == 127 for c in text):
+        elif any(ord(c) < 32 or ord(c) == 127 for c in typed):
             refusal = "Say it on one line, with no control characters."
         elif size > MESSAGE_MAX_BYTES:
-            refusal = (f"Too long: {size} bytes with the station's name in front, and the most is "
-                       f"{MESSAGE_MAX_BYTES}. Shorten it.")
+            refusal = (f"Too long: {size} bytes with the station's name and your callsign in front, and the "
+                       f"most is {MESSAGE_MAX_BYTES}. Shorten it.")
         elif len(self.s["says"]) >= SAYS_PER_MINUTE:
             refusal = f"At most {SAYS_PER_MINUTE} messages a minute: wait a moment."
         elif self.health.radio != "ok":
