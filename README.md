@@ -54,7 +54,8 @@ reports it to the club's website as it happens.
     is recorded too.
   - The website records who activated the net, from which node, the net control, the purpose
     and each handover (contract 1.7). Nothing here claims to follow any county's ARES SOP:
-    each Emergency Coordinator writes their own. At mcarc.org ARES nets are off.
+    each Emergency Coordinator writes their own. At mcarc.org ARES nets are on (since
+    2026-12-03, at the Emergency Coordinator's request), with two coordinators.
 - **Or from the club's website:** net control gets a net console there (for people who can edit
   the website) with the same commands, except that only a coordinator opens an ARES net there. The station asks the website for them every 10 seconds and runs
   each one exactly as it would a command on the channel; a command not picked up within 2
@@ -65,7 +66,7 @@ reports it to the club's website as it happens.
 - **It speaks rarely:** an opening, the announcements the club sets, and a closing. At least
   3 minutes between announcements, at most 12 messages per net, and nothing over MeshCore's
   160-byte limit. An exercise or an emergency net announces on its own cadence for as long as it
-  runs (every 30 minutes at mcarc.org), asking that the channel be kept for emergency and
+  runs (every 10 minutes at mcarc.org), asking that the channel be kept for emergency and
   priority traffic, and each announcement waits for a quiet minute so it never talks over
   traffic. It answers commands on the channel (`@KJ5HST Extended: open until 8:45 PM.`), but
   a question or a refusal only once per person per command a minute, and never more than 6
