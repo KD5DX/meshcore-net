@@ -896,8 +896,8 @@ def test_a_say_from_the_panel_during_a_net_reaches_the_website_with_who_typed_it
         assert status == 200 and json.loads(raw) == {"reply": "On its way to the channel.", "accepted": True}
         await until(lambda: any(e["type"] == "net.message" and e["data"].get("by") for e in site.stored.values()))
         said = [e["data"] for e in site.stored.values() if e["type"] == "net.message" and e["data"].get("by")]
-        assert said[0]["text"] == "Shelter needs water" and said[0]["by"] == "KJ5HST" and said[0]["kind"] == "bot"
-        assert ("Shelter needs water", said[0]["msg"]) and radio.channel_sends[-1][0] == "Shelter needs water"
+        assert said[0]["text"] == "KJ5HST: Shelter needs water" and said[0]["by"] == "KJ5HST" and said[0]["kind"] == "bot"
+        assert radio.channel_sends[-1][0] == "KJ5HST: Shelter needs water"
         await finish(st, tasks)
     asyncio.run(t())
 
