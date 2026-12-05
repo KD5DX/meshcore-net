@@ -46,6 +46,8 @@ from .contract import EPOCH_MS_MAX, EPOCH_MS_MIN
 from .netconfig import Announcements, NetConfig, Occurrence
 from .paths import FORWARDING_TYPES, Node, resolve
 from .schedule import MINUTE
+from .upgrade import (COUNTDOWN, NET_MARGIN_MS, REPORT_WITHIN_MS, REPORTED_RESULTS, UPGRADING_TEXT, Hold,
+                      Last, countdown_text, ready_text)
 
 STATE_VERSION = 1
 DEFAULT_MINUTES = 60
@@ -62,7 +64,7 @@ HANDLED_KEEP = 35 * 24 * 60 * MINUTE
 CONSOLE_KEEP = 200  # console command ids remembered, so a command the website hands out twice runs once
 COMMANDS_KEEP = 200  # channel command ids remembered, so a command the mesh delivers twice runs once
 PANEL_KEEP = 50  # panel requests remembered with their answers: a retried request runs once, and gets the answer
-PANEL_VERBS = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "STATUS")
+PANEL_VERBS = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "STATUS", "UPGRADE")
 OPENING = ("OPEN", "DRILL", "EMERGENCY")
 SAYS_PER_MINUTE = 6  # the panel's Say: messages on the channel in any minute
 
@@ -81,7 +83,8 @@ ADVERT_RETRY = 10 * MINUTE
 ADVERT_SETTLE = 2 * MINUTE  # none this soon after the station starts: the radio's real state is not known yet
 ADVERT_QUIET_BEFORE = 10 * MINUTE  # none this close to a scheduled net's opening, which has the air first
 
-CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP")  # these take a member's callsign
+CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "UPGRADE")  # these take a member's callsign
+UPGRADE_KEEP = 20  # upgrade holds remembered (announced, cancelled, reported), so each is acted on once
 # Exactly 160 bytes as "KD5DX NetBot: @KJ5HST Cmds: ...", so it has no room for "news [n], event(s)".
 HELP = ("Cmds: !net open|exercise|emergency [min], extend min, close, stop, status, rollcall, news, events, help. "
         "Check in: !net qni CALL NAME CITY")
@@ -113,6 +116,7 @@ ACTIVATION_ONLY = "activation-only"
 ACTIVATION_ONLY_TEXT = ("ARES nets are activated by an Emergency coordinator: on the club's net console, or by "
                         "direct message to the station.")
 BY_DM = "net-control-by-dm"
+UPGRADING = "upgrading"  # a ``command`` event's reason: no net opens while the station upgrades
 BY_DM_TEXT = "This net is run by its net control by direct message."
 REFUSED = {
     NOT_AN_OPERATOR: "Not authorized: your node name must include a member's callsign.",
@@ -120,6 +124,7 @@ REFUSED = {
     ARES_OFF: ARES_OFF_TEXT,
     ACTIVATION_ONLY: ACTIVATION_ONLY_TEXT,
     BY_DM: BY_DM_TEXT,
+    UPGRADING: UPGRADING_TEXT,
 }
 DM_FRESH = 10 * MINUTE  # a coordinator's or net control's direct message older than this does nothing
 DMS_KEEP = 200  # direct messages remembered, so one the mesh delivers twice runs once
@@ -251,8 +256,16 @@ class PanelSay:
     by: str
 
 
+@dataclass(frozen=True)
+class UpgradeFiles:
+    """What the upgrader's files say (upgrade.py): the hold, if any, and its last run's result.
+    The runner hands them over whenever either file changes, and once at start."""
+    hold: Hold | None
+    last: Last | None
+
+
 Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent, Adverted,
-              PanelCommand, PanelSay, BulletinUpdate]
+              PanelCommand, PanelSay, BulletinUpdate, UpgradeFiles]
 
 
 # ---- actions --------------------------------------------------------------------------------
@@ -308,7 +321,14 @@ class PanelAnswer:
     accepted: bool  # did what was asked
 
 
-Action = Union[Send, Reply, Silence, Emit, Log, PanelAnswer, SelfAdvert]
+@dataclass(frozen=True)
+class RequestUpgrade:
+    """An operator asked for an upgrade: touch the upgrader's request file (upgrade.py). The
+    station never installs anything itself; it would be replacing its own program."""
+    by: str
+
+
+Action = Union[Send, Reply, Silence, Emit, Log, PanelAnswer, SelfAdvert, RequestUpgrade]
 
 
 def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | None]:
@@ -359,6 +379,9 @@ class Engine:
         self.node_name = node_name or config.node_name
         self.health = Health()
         self.bulletin: Bulletin | None = None  # not part of the state: the runner keeps it in the store
+        self.hold: Hold | None = None  # the upgrader's files: read again by the runner after a restart
+        self.last_upgrade: Last | None = None
+        self._said_held: set[str] = set()  # holds already logged as holding back a scheduled net, or expired
         self._pending: list[Action] = []
         self._started = now
         if state is None:
@@ -366,7 +389,8 @@ class Engine:
             self.s: dict[str, Any] = {"v": STATE_VERSION, "since": now, "handled": {}, "orphans": [], "pins": {},
                                       "nodes": {}, "published": {}, "net": None, "console": [], "commands": [],
                                       "answered": {}, "answers": [], "busy": False, "panel": [], "says": [],
-                                      "dms": [], "advert_at": None, "advert_tried": None}
+                                      "dms": [], "advert_at": None, "advert_tried": None,
+                                      "upgrade": {"announced": [], "cancelled": {}, "reported": []}}
         else:
             if state.get("v") != STATE_VERSION:
                 raise ValueError(f"engine state version {state.get('v')!r} is not {STATE_VERSION}")
@@ -381,6 +405,7 @@ class Engine:
             self.s.setdefault("dms", [])  # state saved before direct messages were commands again
             self.s.setdefault("advert_at", None)  # ... and before the station sent adverts
             self.s.setdefault("advert_tried", None)
+            self.s.setdefault("upgrade", {"announced": [], "cancelled": {}, "reported": []})  # ... and upgrades
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -422,6 +447,8 @@ class Engine:
             self.health = inp
         elif isinstance(inp, BulletinUpdate):
             self.bulletin = inp.bulletin
+        elif isinstance(inp, UpgradeFiles):
+            out += self._upgrade_files(inp, now)
         else:
             raise TypeError(f"not an engine input: {inp!r}")
         return out
@@ -444,7 +471,7 @@ class Engine:
         self.s["handled"] = {k: v for k, v in self.s["handled"].items() if v >= cutoff}
         self.s["answered"] = {k: v for k, v in self.s["answered"].items()
                               if now - v < (DM_POINTER_COOLDOWN if k.startswith("dm:") else ANSWER_COOLDOWN)}
-        return out + self._self_advert(now)
+        return out + self._self_advert(now) + self._upgrade_tick(now)
 
     def _self_advert(self, now: int) -> list[Action]:
         """The daily advert, when it is due: none sent yet, or the last one ADVERT_EVERY ago. Not
@@ -494,6 +521,14 @@ class Engine:
             what = schedule.decide(occ, now, busy=self.net is not None, clock_synced=clock_synced,
                                    since=self.s["since"])
             if what == schedule.OPEN:
+                held, logs = self._upgrade_gate(True, f"{occ.title} is due", now)
+                out += logs
+                if held:
+                    if nid not in self._said_held:
+                        self._said_held.add(nid)
+                        out.append(Log("warning", f"{occ.title} is due but the station is upgrading: it opens once "
+                                                  "the upgrade is done"))
+                    continue
                 out += self._open(self._new_net(nid, "scheduled", occ.title, occ.opens_at, occ.closes_at, now,
                                                 until=occ.until_local, net_slug=occ.net_slug, date=occ.date), now)
             elif what in (schedule.MISSED, schedule.SKIPPED):
@@ -822,6 +857,9 @@ class Engine:
             return [], usage, False
         if self.net:
             return [], f"Already open: {self.net['title']} until {self.net['until']}.", False
+        held, logs = self._upgrade_gate(True, "an ARES net was activated", now)
+        if held:
+            return logs, UPGRADING_TEXT, False
         ncs = calls[0]
         closes = now + minutes * MINUTE
         until = format_until(closes, self.config.timezone)
@@ -829,7 +867,7 @@ class Engine:
                             until=until, opened_by=ec)
         net.update(activated_by=ec, activated_node=key, ncs=ncs, ncs_node=self._unique_node(ncs),
                    purpose=" ".join(tail)[:PURPOSE_MAX] or None)
-        actions = self._open(net, now)
+        actions = logs + self._open(net, now)
         reply = f"{KIND_NAMES[kind]} open until {until}. Net control {ncs}" + (
             f", node {net['ncs_node']}." if net["ncs_node"] else ": their first direct message fixes their node.")
         return actions, reply, True
@@ -890,8 +928,13 @@ class Engine:
                 reason = self._ares_refusal(verb)
             elif self._emergency_refused(verb, call):
                 reason = NOT_EMERGENCY_CONTROL
-        out: list[Action] = [Emit("command", now, {"from_call": who[:20], "text": body[:500],
-                                                   "accepted": reason is None, "reason": reason})]
+        out: list[Action] = []
+        if reason is None and verb in OPENING:
+            held, logs = self._upgrade_gate(verb == "EMERGENCY", "an emergency net was opened", now)
+            out += logs
+            reason = UPGRADING if held else None
+        out += [Emit("command", now, {"from_call": who[:20], "text": body[:500],
+                                      "accepted": reason is None, "reason": reason})]
         if reason:
             out.append(Log("warning", f"refused {body!r} on the channel from {sender!r}: {reason}"))
             return out + self._answer(sender, who, verb, REFUSED[reason], now)
@@ -1128,7 +1171,13 @@ class Engine:
         elif not coordinator_runs and self._emergency_refused(verb, by):
             actions, replies, done = [], [EMERGENCY_ONLY], False
         else:
-            actions, replies, done = self._command(verb, arg, by, now)
+            held, actions = (self._upgrade_gate(verb == "EMERGENCY", "an emergency net was opened", now)
+                             if verb in OPENING else (False, []))
+            if held:
+                replies, done = [UPGRADING_TEXT], False
+            else:
+                more, replies, done = self._command(verb, arg, by, now)
+                actions += more
         reply = "\n".join(replies)[:1000]
         return [Emit("console.command", now, {"id": cmd.id, "by": by, "text": cmd.text[:500], "reply": reply,
                                               "accepted": done}),
@@ -1147,6 +1196,101 @@ class Engine:
             return [], f"{by} is not an Emergency coordinator, so cannot activate an ARES net.", False
         words = (text or "").strip().strip(QUOTES).split()[2:]
         return self._activate(by, None, words, now, CONSOLE_ACTIVATE_USAGE)
+
+    # ---- upgrades (upgrade.py) ---------------------------------------------------------------
+
+    def _active_hold(self, now: int) -> Hold | None:
+        """The upgrader's hold, while it holds: not cancelled, and not past its end."""
+        hold = self.hold
+        if hold is None or now >= hold.ends_at() or hold.id in self.s["upgrade"]["cancelled"]:
+            return None
+        return hold
+
+    def _upgrade_gate(self, emergency: bool, why: str, now: int) -> tuple[bool, list[Action]]:
+        """Whether an upgrade keeps a net from opening now, and what to log. In the countdown an
+        emergency (an ARES activation, an emergency net, or a scheduled net coming due) cancels
+        the upgrade instead, and opens: the operator's rule is that an emergency beats an upgrade.
+        Once the install has begun there is nothing to cancel, so everything waits."""
+        hold = self._active_hold(now)
+        if hold is None:
+            return False, []
+        if emergency and hold.phase == COUNTDOWN:
+            return False, self._cancel_hold(hold, why)
+        return True, []
+
+    def _cancel_hold(self, hold: Hold, why: str) -> list[Action]:
+        cancelled = self.s["upgrade"]["cancelled"]
+        cancelled[hold.id] = why
+        while len(cancelled) > UPGRADE_KEEP:
+            del cancelled[next(iter(cancelled))]
+        return [Log("warning", f"upgrade to {hold.to} cancelled: {why}")]
+
+    def _upgrade_files(self, inp: UpgradeFiles, now: int) -> list[Action]:
+        """The upgrader's files changed. A new countdown is said on the channel once, unless a net
+        is open, which cancels it (the upgrader checked, but a net may have opened since)."""
+        self.hold, self.last_upgrade = inp.hold, inp.last
+        out: list[Action] = []
+        hold = self._active_hold(now)
+        u = self.s["upgrade"]
+        if hold is not None and hold.id not in u["announced"]:
+            u["announced"] = (u["announced"] + [hold.id])[-UPGRADE_KEEP:]
+            if self.net:
+                out += self._cancel_hold(hold, "a net is open")
+            elif hold.phase == COUNTDOWN:
+                out += [Send(countdown_text(hold.to), now // 1000),
+                        Log("info", f"upgrade to {hold.to} in {(hold.started_at + 60_000 - now) // 1000} s: "
+                                    "said on the channel; no net opens until it is done")]
+            else:
+                out.append(Log("info", f"upgrading to {hold.to}: no net opens until it is done"))
+        return out + self._upgrade_tick(now)
+
+    def _upgrade_tick(self, now: int) -> list[Action]:
+        """A hold that ran out is logged once; an upgrade's result is said once, when the hold has
+        lifted, the radio is up and no net is open (it waits for those), and only if it is recent."""
+        out: list[Action] = []
+        hold = self.hold
+        if hold is not None and now >= hold.ends_at() and hold.id not in self._said_held:
+            self._said_held.add(hold.id)
+            out.append(Log("warning", f"the hold for the upgrade to {hold.to} ran out: nets may open again"))
+        last, u = self.last_upgrade, self.s["upgrade"]
+        if last is None or last.result not in REPORTED_RESULTS or last.id in u["reported"]:
+            return out
+        if now - last.at > REPORT_WITHIN_MS:
+            u["reported"] = (u["reported"] + [last.id])[-UPGRADE_KEEP:]
+            return out + [Log("info", f"the upgrade to {last.to} ({last.result}) is too old to announce")]
+        if self._active_hold(now) or self.net or self.health.radio != "ok":
+            return out
+        u["reported"] = (u["reported"] + [last.id])[-UPGRADE_KEEP:]
+        return out + [Send(ready_text(last), now // 1000), Log("info", f"upgrade to {last.to}: {last.result}, said")]
+
+    def _upgrade_request(self, call: str, now: int) -> tuple[list[Action], list[str], bool]:
+        """``!net upgrade`` or the panel's button: the station checks what it can (the upgrader
+        checks again, and looks for a release), then asks the upgrader."""
+        if self._active_hold(now):
+            return [], ["An upgrade is already under way."], False
+        if self.net:
+            return [], ["No upgrade while a net is open."], False
+        soon = [o for o in self.config.occurrences if o.opens_at - NET_MARGIN_MS <= now < o.closes_at]
+        if soon:
+            at = format_until(soon[0].opens_at, self.config.timezone)
+            return [], [f"No upgrade: {soon[0].title} opens at {at}."], False
+        if self.health.radio != "ok":
+            return [], ["No upgrade while the radio is not connected."], False
+        return [RequestUpgrade(call), Log("info", f"{call} asked for an upgrade")], [
+            "Checking for a new release. If there is one, I will announce the upgrade 60 seconds ahead."], True
+
+    def upgrade_view(self, now: int) -> dict:
+        """What the station made of the upgrader's files, for ``status.json`` and the panel."""
+        hold, last, u = self.hold, self.last_upgrade, self.s["upgrade"]
+        view: dict[str, Any] = {"hold": None, "last": None}
+        if hold is not None:
+            state = ("cancelled" if hold.id in u["cancelled"] else "expired" if now >= hold.ends_at()
+                     else hold.phase)
+            view["hold"] = {"id": hold.id, "to": hold.to, "from": hold.came_from, "state": state,
+                            "reason": u["cancelled"].get(hold.id), "ends_at": hold.ends_at()}
+        if last is not None:
+            view["last"] = {"id": last.id, "to": last.to, "from": last.came_from, "result": last.result, "at": last.at}
+        return view
 
     # ---- the station's panel ------------------------------------------------------------------
 
@@ -1187,7 +1331,13 @@ class Engine:
         elif verb in OPENING and self.health.radio != "ok":
             replies, done = ["The radio is not connected, so no net can be opened."], False
         else:
-            actions, replies, done = self._command(verb, arg, by, now)
+            held, actions = (self._upgrade_gate(verb == "EMERGENCY", "an emergency net was opened", now)
+                             if verb in OPENING else (False, []))
+            if held:
+                reason, replies, done = UPGRADING, [UPGRADING_TEXT], False
+            else:
+                more, replies, done = self._command(verb, arg, by, now)
+                actions += more
         reply = "\n".join(replies)[:1000]
         return [Emit("command", now, {"from_call": by or "?", "text": cmd.text[:500], "accepted": done,
                                       "reason": reason, "via": "panel"}),
@@ -1277,6 +1427,8 @@ class Engine:
         reply = lambda text: ([], [text], False)  # noqa: E731  a refusal
         answer = lambda text: ([], [text], True)  # noqa: E731
 
+        if verb == "UPGRADE":
+            return self._upgrade_request(call, now)
         if verb in ("OPEN", "DRILL", "EMERGENCY"):
             if net:
                 return reply(f"Already open: {net['title']} until {net['until']}.")
