@@ -243,3 +243,21 @@ def test_the_package_version_and_the_codes_version_agree():
     from meshcore_net import __version__
     pyproject = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["project"]["version"] == __version__
+
+
+def test_update_asks_the_upgrader_when_it_is_installed_so_a_manual_update_keeps_the_rule(tmp_path, monkeypatch,
+                                                                                          capsys):
+    from meshcore_net.upgrade import REQUEST_FILE
+
+    monkeypatch.setattr(upgrader, "is_installed", lambda: True)
+    assert cli.main(["--home", str(tmp_path), "update"]) == 0
+    assert (tmp_path / REQUEST_FILE).exists() and "Asked the upgrader" in capsys.readouterr().out
+
+
+def test_status_says_how_upgrades_happen_and_the_last_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(upgrader, "is_installed", lambda: False)
+    assert cli._upgrades_line(tmp_path) == "by hand (no upgrader)"
+    record(tmp_path, "h1", "v1.0.0-rc1", "v1.0.0", "ok", "", NOW)
+    monkeypatch.setattr(upgrader, "is_installed", lambda: True)
+    line = cli._upgrades_line(tmp_path)
+    assert line.startswith("automatic (every 15 minutes, or !net upgrade); last v1.0.0-rc1 to v1.0.0: ok, ")
