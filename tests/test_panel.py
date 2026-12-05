@@ -1048,3 +1048,24 @@ def test_the_csp_lets_the_map_fetch_street_tiles_from_openstreetmap_and_nothing_
     assert rules["default-src"] == "'self'"
     assert rules["img-src"] == "'self' https://tile.openstreetmap.org"
     assert "script-src" not in rules and "style-src" not in rules  # still only the panel's own files
+
+
+def test_upgrade_now_from_the_panel_asks_the_upgrader_and_the_state_shows_upgrades(tmp_path):
+    async def t():
+        from meshcore_net.upgrade import REQUEST_FILE
+        site, radio = FakeSite(), FakeRadio()
+        st = make(tmp_path, Clock(), site, radio)
+        with_panel(st)
+        tasks = await st.start()
+        await until(lambda: radio.status.connected)
+        status, _, raw = await post(st.panel.port, "/api/command",
+                                    {"req_id": rid(1), "verb": "upgrade", "by": "KJ5HST"})
+        answer = json.loads(raw)
+        assert status == 200 and answer["accepted"] and answer["reply"].startswith("Checking for a new release.")
+        await until(lambda: (tmp_path / REQUEST_FILE).exists())
+        status, _, raw = await post(st.panel.port, "/api/command", {"req_id": rid(2), "verb": "upgrade", "by": "W5XYZ"})
+        assert json.loads(raw)["accepted"] is False
+        _, _, body = await get(st.panel.port, "/api/state")
+        assert json.loads(body)["upgrade"] == {"hold": None, "last": None}
+        await finish(st, tasks)
+    asyncio.run(t())

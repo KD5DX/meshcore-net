@@ -83,7 +83,7 @@ OPEN_PATHS = ("/static/", "/api/login")  # what another device may ask for befor
 SHUTDOWN_S = 1.0  # aiohttp 3.9 moved this onto the runner; MeshCoreNet needs >=3.9
 REQ_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 VERBS = {"open": "OPEN", "exercise": "EXERCISE", "emergency": "EMERGENCY", "extend": "EXTEND", "close": "CLOSE",
-         "stop": "STOP", "status": "STATUS"}
+         "stop": "STOP", "status": "STATUS", "upgrade": "UPGRADE"}
 MINUTES_OPTIONAL = ("open", "exercise", "emergency")
 NO_ANSWER = ("The station has not answered yet. It may still do it: check the band at the top before pressing "
              "again.")
