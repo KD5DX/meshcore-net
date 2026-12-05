@@ -132,7 +132,9 @@ that computer unless told otherwise (below). A panel that cannot start is logged
 station runs without it.
 
 It also runs the net: open a net, extend, close, stop and status, and Say on the channel as
-the station. An activated ARES net is shown, with who activated it and its net control, but is
+the station, with the callsign of whoever typed it in front (`MCARC NetBot: KJ5HST: Club party
+at 11`). Under Say, *Sending…* turns to *Sent.* once the radio has taken it, or says it was not
+sent. An activated ARES net is shown, with who activated it and its net control, but is
 not run from the panel. Whoever presses chooses their callsign,
 which must be on the website's net control list;
 the station decides every press as it decides the website console's, runs each one once, and
