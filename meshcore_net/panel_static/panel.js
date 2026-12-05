@@ -420,8 +420,9 @@
     try { localStorage.setItem("panel-by", by); } catch (e) { /* private mode */ }
     setReply("reply", "");
     setReply("say-reply", "");
+    saying = null;
     pickers();
-    controls();
+    sayCount();
   }
 
   function controls() {
@@ -505,20 +506,57 @@
     if (answer) setReply("reply", answer.reply, answer.accepted);
   }
 
+  // A Say goes on the air as "<station>: <callsign>: <text>": the station puts the callsign of
+  // whoever typed it in front, so listeners know who is speaking.
+  const SAY_OUTCOME = {
+    sent: ["Sent.", true],
+    failed: ["Not sent: the radio did not take it. Try again.", false],
+    dropped: ["Not sent: it was dropped before the radio took it.", false],
+  };
+  const SAY_CLEAR_MS = 8000; // "Sent." goes away after this
+  const SAY_GIVE_UP_MS = 120000; // no line for it in the feed by then: stop waiting
+  let saying = null; // { text: what went on the air after the station's name, since: station time }
+  let sayClear = null;
+
+  /** What goes on the air after the station's name: the callsign, then the text. */
+  const onAir = (text) => (by ? `${by}: ${text}` : text);
+
   function sayBytes() {
     const name = (state && state.station.node_name) || "";
-    return new TextEncoder().encode(`${name}: ${$("say-text").value.trim()}`).length;
+    return new TextEncoder().encode(`${name}: ${onAir($("say-text").value.trim())}`).length;
   }
 
-  /** The text's own bytes against the room the station's name leaves ("KD5DX NetBot: " takes 14). */
+  /** The text's own bytes against the room the station's name and the callsign leave
+      ("MCARC NetBot: KJ5HST: " takes 22). */
   function sayCount() {
     const name = (state && state.station.node_name) || "";
-    const room = 160 - new TextEncoder().encode(`${name}: `).length;
+    const room = 160 - new TextEncoder().encode(`${name}: ${onAir("")}`).length;
     const used = new TextEncoder().encode($("say-text").value.trim()).length;
     const count = $("say-count");
     count.textContent = `${used}/${room}`;
     count.className = `say-count${used > room ? " say-count-over" : ""}`;
     controls();
+  }
+
+  /** The accepted Say's fate, from its line in the feed: the answer to the request only says
+      the station took it, and the radio sends a moment later. */
+  function sayOutcome() {
+    if (!saying || !state) return;
+    const lines = state.feed || [];
+    let line = null;
+    for (let i = lines.length - 1; i >= 0 && !line; i--) {
+      const l = lines[i];
+      if (l.dir === "out" && l.text === saying.text && l.at >= saying.since - 5000) line = l;
+    }
+    const outcome = line && SAY_OUTCOME[line.status];
+    if (outcome) {
+      saying = null;
+      setReply("say-reply", outcome[0], outcome[1]);
+      if (outcome[1]) sayClear = setTimeout(() => setReply("say-reply", ""), SAY_CLEAR_MS);
+    } else if (serverNow() - saying.since > SAY_GIVE_UP_MS) {
+      saying = null;
+      setReply("say-reply", "");
+    }
   }
 
   async function say(event) {
@@ -528,11 +566,18 @@
     if (!text || sayBytes() > 160) return;
     busy = true;
     controls();
+    clearTimeout(sayClear);
+    saying = null;
+    const since = serverNow();
     const answer = await ask("/api/say", { req_id: requestId(), text, by });
     busy = false;
     if (answer) {
-      setReply("say-reply", answer.reply, answer.accepted);
-      if (answer.accepted) $("say-text").value = "";
+      setReply("say-reply", answer.accepted ? "Sending…" : answer.reply, answer.accepted ? undefined : false);
+      if (answer.accepted) {
+        $("say-text").value = "";
+        saying = { text: onAir(text), since };
+        sayOutcome();
+      }
     }
     sayCount();
   }
@@ -554,6 +599,7 @@
     station();
     pickers();
     sayCount();
+    sayOutcome();
     tick();
     mapCall("update");
   }
