@@ -522,6 +522,7 @@ def status(args) -> int:
                                 f"{net['checkins']} checked in" if net else "none open"))
         nxt = st.get("next")
         print("  Next      " + (f"{nxt['title']}, {when(nxt['opens_at'])}" if nxt else "none scheduled"))
+        print("  Upgrades  " + _upgrades_line(cfg.home))
         print(f"  Updated   {when(st.get('updated_at'))}" + ("" if running else " (the last time it ran)"))
     if cfg.db_file.exists():
         store = Store(cfg.db_file)
@@ -680,7 +681,18 @@ def _installed_version() -> str:
 
 
 def update(args) -> int:
-    from . import service
+    from . import service, upgrader
+    from .upgrade import REQUEST_FILE
+
+    if upgrader.is_installed():
+        # The upgrader keeps the club's rule (no upgrade during a net, 60 seconds' notice on the
+        # channel, no net while it runs); asking it is the only way to upgrade this station.
+        home = home_of(args)
+        (home / REQUEST_FILE).write_text(f"{int(time.time() * 1000)} {getpass.getuser()}\n", encoding="utf-8")
+        print("Asked the upgrader. It upgrades to the latest release if there is one and no net is open or due "
+              "within 30 minutes,\nsaying so on the channel 60 seconds ahead. Follow it with: "
+              "journalctl -u meshcorenet-upgrade -f")
+        return 0
 
     package_dir, prefix = _where()
     kind, place = install_source(package_dir, prefix)
@@ -820,6 +832,66 @@ def panel_demo(args: argparse.Namespace) -> int:
         return 0
 
 
+def _upgrades_line(home: Path) -> str:
+    from . import upgrader
+
+    last = upgrader.describe_last(home)
+    auto = "automatic (every 15 minutes, or !net upgrade)" if upgrader.is_installed() else "by hand (no upgrader)"
+    return auto + (f"; last {last}" if last else "")
+
+
+def upgrader_step(args) -> int:
+    """``meshcorenet upgrader <step>``: one step of the upgrader script (upgrader.py)."""
+    from .upgrader import main_step
+
+    return main_step(args.step, args, home_of(args))
+
+
+def install_upgrader(args) -> int:
+    import pwd
+
+    from . import upgrader
+    from .panelscreen import DESKTOP_NAME
+
+    cfg = load_config(args)
+    user = args.user or os.environ.get("SUDO_USER") or getpass.getuser()
+    user_home = Path(pwd.getpwnam(user).pw_dir)
+    bin_dir = args.bin or f"{user_home}/.local/bin"
+    autostart = user_home / ".config" / "autostart" / DESKTOP_NAME
+    script = upgrader.script_text(home=cfg.home, bin_dir=bin_dir, autostart=autostart)
+    units = upgrader.unit_texts(station=cfg.station, user=user, home=cfg.home)
+    if args.print:
+        print(f"# {cfg.home / upgrader.SCRIPT_NAME}\n{script}")
+        for name, text in units.items():
+            print(f"# {upgrader.UNITS_DIR / name}\n{text}")
+        print(f"# {upgrader.SUDOERS_PATH}\n{upgrader.SUDOERS.format(user=user)}")
+        return 0
+    if args.script_only:
+        print(f"Wrote {upgrader.write_script(cfg.home, script)} (no timer, no path unit: run it yourself).")
+        return 0
+    from .service import can_install
+
+    why = can_install()
+    if why:
+        print(f"meshcorenet: cannot install the upgrader here: {why}.", file=sys.stderr)
+        if why == "needs root":
+            exe = shutil.which("meshcorenet") or sys.argv[0]
+            print(f"Run: sudo {exe} --home {cfg.home} install-upgrader --user {user}", file=sys.stderr)
+        return 1
+    if args.remove:
+        for c in upgrader.remove():
+            print("ran:", " ".join(c))
+        (cfg.home / upgrader.SCRIPT_NAME).unlink(missing_ok=True)
+        print("The upgrader is off: upgrade by hand, keeping the club's rule.")
+        return 0
+    path = upgrader.write_script(cfg.home, script, user)
+    for c in upgrader.install(units, user):
+        print("ran:", " ".join(c))
+    print(f"Wrote {path}. It looks for a new release every 15 minutes, and when an operator asks "
+          "(!net upgrade, or the panel).\nLogs: journalctl -u meshcorenet-upgrade -f")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="meshcorenet", description="MeshCoreNet: a MeshCore roll-call net station")
     parser.add_argument("--version", action="version", version=f"meshcorenet {__version__}")
@@ -859,8 +931,39 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--user", help="the account the station runs as (default: you)")
     p.add_argument("--print", action="store_true", help="only print the systemd unit")
     p.set_defaults(func=install_service)
-    command("update", help="upgrade MeshCoreNet from its git checkout or GitHub, and restart the service"
-                   ).set_defaults(func=update)
+    command("update", help="upgrade MeshCoreNet: through the upgrader if it is installed, else from its git checkout "
+                           "or GitHub").set_defaults(func=update)
+    p = command("install-upgrader", help="upgrade to each new release by itself, under the club's rule (Linux, "
+                                         "systemd)")
+    p.add_argument("--user", help="the account the station runs as (default: you)")
+    p.add_argument("--bin", help="where meshcorenet and uv are (default: the user's ~/.local/bin)")
+    p.add_argument("--print", action="store_true", help="only print the script, the units and the sudo rule")
+    p.add_argument("--remove", action="store_true", help="take it away again")
+    p.add_argument("--script-only", action="store_true", help="only write the script (to run it yourself)")
+    p.set_defaults(func=install_upgrader)
+    up = command("upgrader", help="a step of the upgrader script (it runs these itself)")
+    steps = up.add_subparsers(dest="step", required=True)
+    steps.add_parser("check", help="is there a newer release, and may it go on now? exit 0: '<to> <from>'; "
+                                   "10: nothing to do; 11: not now")
+    p = steps.add_parser("hold", help="hold nets for an upgrade, or lift the hold")
+    p.add_argument("phase", choices=["countdown", "installing", "clear"])
+    p.add_argument("--id")
+    p.add_argument("--to")
+    p.add_argument("--from", dest="came_from")
+    p = steps.add_parser("wait", help="the countdown: exit 3 if the station cancels it")
+    p.add_argument("--id", required=True)
+    p.add_argument("--seconds", type=int, default=60)
+    p = steps.add_parser("verify", help="the restarted station runs this release, radio connected")
+    p.add_argument("--ref", required=True)
+    p.add_argument("--since", type=int, required=True, help="ms: it must have started after this")
+    p.add_argument("--timeout", type=int, default=180)
+    p = steps.add_parser("record", help="record the result (the station says it), and lift the hold")
+    p.add_argument("--id", required=True)
+    p.add_argument("--to", required=True)
+    p.add_argument("--from", dest="came_from", required=True)
+    p.add_argument("--result", required=True)
+    p.add_argument("--reason", default="")
+    up.set_defaults(func=upgrader_step)
 
     sim = command("simulate", help="run a net with no radio and no website, and print what would happen")
     sim.add_argument("scenario", nargs="?", default="net1", choices=sorted(SCENARIOS),
