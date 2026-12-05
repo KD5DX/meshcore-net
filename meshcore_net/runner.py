@@ -58,12 +58,14 @@ from typing import Any
 from . import __version__
 from .bulletin import Bulletin, BulletinError
 from .engine import (Adverted, BulletinUpdate, ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log,
-                     PanelAnswer, PanelCommand, PanelSay, Reply, SelfAdvert, Send, Sent, Silence, Tick)
+                     PanelAnswer, PanelCommand, PanelSay, Reply, RequestUpgrade, SelfAdvert, Send, Sent, Silence, Tick,
+                     UpgradeFiles)
 from .hostsleep import SleepRecord, SleepWatch, span
 from .localconfig import LocalConfig
 from .netconfig import ConfigError, NetConfig
 from .radio import Radio, RadioStatus
 from .schedule import next_occurrence
+from .upgrade import REQUEST_FILE, read_hold, read_last, signature
 from .signing import StationKey
 from .site import Answer, Delivery, Site
 from .store import Event, Store
@@ -281,6 +283,8 @@ class Station:
         self._wake = asyncio.Event()
         self._beat_now = asyncio.Event()
         self._health = Health()
+        self._upgrade_files: tuple | None = None  # what the upgrader's files looked like when last read
+        self._upgrade_said: str | None = None  # the engine's upgrade view as status.json last had it
         self.sleep = sleep_watch or SleepWatch(wall=clock)
         self.sleep.on_sleep = self._slept
         self._source_commit = commit
@@ -339,10 +343,14 @@ class Station:
                 self.tx.silence()
             elif isinstance(a, PanelAnswer):
                 self._panel_answered(a)
+            elif isinstance(a, RequestUpgrade):
+                self._request_upgrade(a)
             elif isinstance(a, Log):
                 getattr(log, a.level, log.info)(a.message)
             if isinstance(a, Emit) and a.type in ("net.opened", "net.closed"):
                 self.write_status()
+        if json.dumps(self.engine.upgrade_view(at), sort_keys=True) != self._upgrade_said:
+            self.write_status()  # the upgrader waits on it: a cancelled countdown must show at once
         # Only now, with every send already handed to the transmitter, and guarded: the panel
         # looks at what happened and can never stop it from happening.
         self._panel_hook("observe", lambda panel: panel.observe(inp, actions, at))
@@ -531,8 +539,27 @@ class Station:
 
     # ---- the loops --------------------------------------------------------------------------
 
+    def _upgrade_input(self) -> UpgradeFiles | None:
+        """The upgrader's files (upgrade.py), when they have changed since they were last read."""
+        sig = signature(self.cfg.home)
+        if sig == self._upgrade_files:
+            return None
+        self._upgrade_files = sig
+        return UpgradeFiles(read_hold(self.cfg.home), read_last(self.cfg.home))
+
+    def _request_upgrade(self, action: RequestUpgrade) -> None:
+        path = self.cfg.home / REQUEST_FILE
+        try:
+            path.write_text(f"{self.now_ms()} {action.by}\n", encoding="utf-8")
+            log.info("asked the upgrader for an upgrade (%s), for %s", path.name, action.by)
+        except OSError as e:
+            log.error("could not ask the upgrader for an upgrade: %s: %s", path, e)
+
     async def _tick(self) -> None:
         while True:
+            files = self._upgrade_input()
+            if files is not None:
+                self.put(files)
             self.put(Tick(clock_synced=self.clock_synced()))
             await asyncio.sleep(self.tick_s)
 
@@ -636,7 +663,9 @@ class Station:
             "net": None if not net else {k: net[k] for k in ("id", "kind", "title", "opens_at", "closes_at", "until")}
             | {"checkins": len(net["checkins"])},
             "next": None if not nxt else {"title": nxt.title, "date": nxt.date, "opens_at": nxt.opens_at},
+            "upgrade": self.engine.upgrade_view(self.now_ms()),
         }
+        self._upgrade_said = json.dumps(body["upgrade"], sort_keys=True)
         path = self.cfg.status_file
         tmp = path.with_suffix(".tmp")
         try:
@@ -654,6 +683,9 @@ class Station:
                              node_name=self.store.get("node_name") or None)
         self._panel_hook("attach", lambda panel: panel.attach())  # before the first input: it misses nothing
         self.radio.use_channel(cfg.channel)
+        # Before the first tick: a station started under an upgrade's hold must not open the net that
+        # is due before it has read the hold.
+        self.handle(self._upgrade_input() or UpgradeFiles(None, None), self.now_ms())
         self.handle(Tick(clock_synced=self.clock_synced()), self.now_ms())
         self.bulletin = self.cached_bulletin()
         if self.bulletin is not None:
