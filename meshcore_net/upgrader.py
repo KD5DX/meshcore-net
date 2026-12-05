@@ -85,7 +85,7 @@ def tag_key(tag: str | None) -> tuple[int, int, int, int, int] | None:
 
 @dataclass(frozen=True)
 class Installed:
-    version: str
+    version: str  # the code's own ``__version__``, which is what the running station reports
     tag: str | None  # the release tag it was installed from, if any
     commit: str | None
 
@@ -99,7 +99,9 @@ class Installed:
 
 
 def installed() -> Installed:
-    """This copy of MeshCoreNet, from its install record."""
+    """This copy of MeshCoreNet: its code's version, and its install record."""
+    from . import __version__
+
     dist = metadata.distribution("meshcore-net")
     try:
         direct = json.loads(dist.read_text("direct_url.json") or "null") or {}
@@ -109,7 +111,7 @@ def installed() -> Installed:
     vcs = vcs if isinstance(vcs, dict) else {}
     tag = vcs.get("requested_revision")
     commit = vcs.get("commit_id")
-    return Installed(dist.version, tag if tag_key(tag) else None, commit if isinstance(commit, str) else None)
+    return Installed(__version__, tag if tag_key(tag) else None, commit if isinstance(commit, str) else None)
 
 
 @dataclass(frozen=True)
