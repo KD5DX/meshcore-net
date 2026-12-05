@@ -229,3 +229,17 @@ def test_the_cli_runs_a_step_with_its_exit_code(tmp_path, monkeypatch, capsys):
     assert cli.main(["--home", str(home), "upgrader", "record", "--id", "h1", "--to", "v1.0.0", "--from",
                      "v1.0.0-rc1", "--result", "cancelled", "--reason", "a net is open"]) == GO
     assert read_hold(home) is None and read_last(home).result == "cancelled"
+
+
+def test_the_package_version_and_the_codes_version_agree():
+    """A release sets both. The running station reports ``__version__``; the install record and the
+    release's tag come from pyproject.toml. A release that changed one and not the other would
+    report a version the upgrader never expected."""
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        import tomli as tomllib
+
+    from meshcore_net import __version__
+    pyproject = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["version"] == __version__
