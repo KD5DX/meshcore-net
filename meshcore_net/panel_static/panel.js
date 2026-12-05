@@ -167,6 +167,16 @@
     internet.title = ok ? "The website answers" : `The website: ${state.health.internet}`;
   }
 
+  /** An upgrade under way (upgrade.py): its countdown, or its install. */
+  function upgrading() {
+    const u = state && state.upgrade && state.upgrade.hold;
+    return !!u && (u.state === "countdown" || u.state === "installing");
+  }
+
+  const UPGRADE_STATE = { countdown: "Starting in a moment", installing: "Installing",
+    cancelled: "Cancelled", expired: "Ran out" };
+  const UPGRADE_RESULT = { ok: "upgraded", "rolled-back": "failed, rolled back" };
+
   function alert() {
     const a = $("alert");
     let text = "";
@@ -174,6 +184,11 @@
       const ago = Math.round((Date.now() - answeredAt) / 1000);
       text = `No answer from the station for ${ago} s${lastError ? ` (${lastError})` : ""}. ` +
         "What you see may be out of date.";
+    } else if (upgrading()) {
+      const u = state.upgrade.hold;
+      text = u.state === "countdown"
+        ? `Upgrading to ${u.to} in a moment: no net can open until the station is back.`
+        : `Upgrading to ${u.to}: no net can open until the station is back, in about 2 minutes.`;
     } else if (state && !state.health.radio.connected) {
       text = `The radio is not connected${state.health.radio.problem ? `: ${state.health.radio.problem}` : ""}. ` +
         "Nothing can be heard or sent until it is.";
@@ -349,7 +364,24 @@
         ["Running since", s.started_at ? `${day(s.started_at)}, ${time(s.started_at)}` : null],
         ["MeshCoreNet", s.commit ? `${s.version} (${s.commit})` : s.version],
       ]),
+      group("Upgrades", upgradeRows()),
     );
+  }
+
+  function upgradeRows() {
+    const u = state.upgrade || {};
+    const rows = [];
+    if (u.hold) {
+      const why = u.hold.reason ? `: ${u.hold.reason}` : "";
+      rows.push(["Now", `${u.hold.from} to ${u.hold.to}, ${UPGRADE_STATE[u.hold.state] || u.hold.state}${why}`,
+        u.hold.state === "cancelled" || u.hold.state === "expired"]);
+    }
+    if (u.last) {
+      rows.push(["Last", `${u.last.from} to ${u.last.to}, ${UPGRADE_RESULT[u.last.result] || u.last.result}, ` +
+        `${day(u.last.at)} ${time(u.last.at)}`, u.last.result === "rolled-back"]);
+    }
+    if (!rows.length) rows.push(["Last", "None since the station started"]);
+    return rows;
   }
 
   // ---- the controls and Say -----------------------------------------------------------------
@@ -440,6 +472,7 @@
     }
     $("minutes").hidden = open;
     $("b-status").disabled = !ready || !by;
+    $("b-upgrade").disabled = !ready || !by || upgrading();
     const emergencyList = state && state.emergency_operators;
     if (!open && emergencyList && by && !emergencyList.includes(by)) {
       $("b-emergency").disabled = true;
@@ -582,6 +615,23 @@
     sayCount();
   }
 
+  /** "Upgrade now": the station checks what it can, then asks the upgrader to look for a release
+      (upgrade.py). The upgrader says it on the channel 60 seconds before installing. */
+  async function upgradeNow() {
+    if (!by) return setReply("upgrade-reply", "Choose who is pressing first.", false);
+    const ok = await confirmed("Look for a new release and install it? If there is one, the station says so on the " +
+      "channel 60 seconds ahead, and no net can open until it is back, about 2 minutes later.", "Look and upgrade");
+    if (!ok) return setReply("upgrade-reply", "Nothing was done.");
+    busy = true;
+    controls();
+    setReply("upgrade-reply", "Asking…");
+    const answer = await ask("/api/command", { req_id: requestId(), verb: "upgrade", by });
+    busy = false;
+    controls();
+    if (answer) setReply("upgrade-reply", answer.reply, answer.accepted);
+  }
+
+  $("b-upgrade").addEventListener("click", upgradeNow);
   for (const verb of [...WHEN_IDLE, ...WHEN_OPEN, "status"]) $(`b-${verb}`).addEventListener("click", () => press(verb));
   for (const select of document.querySelectorAll("select.by")) {
     select.addEventListener("change", () => choose(select.value));

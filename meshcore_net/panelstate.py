@@ -224,6 +224,7 @@ class PanelState:
             "next": None if not nxt else {"title": nxt.title, "date": nxt.date, "opens_at": nxt.opens_at,
                                           "closes_at": nxt.closes_at, "until": nxt.until_local},
             "net": self._net_view(),
+            "upgrade": engine.upgrade_view(now) if engine is not None else None,
             "feed": list(self._feed.values()),
             "heard": [{k: v for k, v in c.items() if k != "key"} for c in self._between
                       if now - c["at"] < HEARD_KEEP_MS],
