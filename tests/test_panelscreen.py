@@ -71,33 +71,47 @@ def panel_server():
     server.shutdown()
 
 
-def run_script(tmp_path, port: int, *, wayland: bool, wait_s: int = 5) -> list[str]:
-    """Install for ``port``, then run the script with a stand-in chromium; return its arguments."""
+def run_script(tmp_path, port: int, *, wayland: bool, wait_s: int = 5, fullscreen: bool | None = None,
+               already_open: bool = False, args: tuple[str, ...] = ()) -> list[str]:
+    """Install for ``port``, then run the script with a stand-in chromium; return its arguments
+    (none if it did not open one). ``already_open``: stand-in pgrep and pkill, as if the panel's
+    browser ran until pkill."""
     setup(tmp_path)
     path = tmp_path / "config.toml"
-    path.write_text(path.read_text().replace("port = 8765", f"port = {port}"))
+    text = path.read_text().replace("port = 8765", f"port = {port}")
+    if fullscreen is not None:
+        text = text.replace("fullscreen = true", f"fullscreen = {'true' if fullscreen else 'false'}")
+    path.write_text(text)
     assert cli.main(["--home", str(tmp_path), "install-panel"]) == 0
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     called = tmp_path / "chromium-called"
+    called.unlink(missing_ok=True)
     fake = bin_dir / "chromium"
     fake.write_text(f"#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done > {called}\n")
     fake.chmod(0o755)
+    if already_open:
+        running = tmp_path / "running"
+        running.write_text("yes")
+        (bin_dir / "pgrep").write_text(f"#!/bin/sh\n[ -e {running} ]\n")
+        (bin_dir / "pkill").write_text(f"#!/bin/sh\necho \"$@\" > {tmp_path / 'pkill-called'}\nrm -f {running}\n")
+        for name in ("pgrep", "pkill"):
+            (bin_dir / name).chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", WAIT_ENV: str(wait_s)}
     env.pop("WAYLAND_DISPLAY", None)
     if wayland:
         env["WAYLAND_DISPLAY"] = "wayland-0"
-    done = subprocess.run([str(tmp_path / SCRIPT_NAME)], env=env, capture_output=True, text=True, timeout=30)
+    done = subprocess.run([str(tmp_path / SCRIPT_NAME), *args], env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
-    return called.read_text().splitlines()
+    return called.read_text().splitlines() if called.exists() else []
 
 
 def test_on_wayland_it_opens_the_panel_in_its_own_profile_on_wayland(tmp_path, panel_server):
     args = run_script(tmp_path, panel_server, wayland=True)
-    assert f"--app=http://127.0.0.1:{panel_server}/" in args
+    assert f"--app=http://127.0.0.1:{panel_server}/?screen=1" in args  # the page knows it is on this screen
     assert f"--user-data-dir={profile_path()}" in args
     assert args[0] == "--ozone-platform=wayland" and "--enable-wayland-ime" not in args
-    assert "--hide-crash-restore-bubble" in args and "--start-maximized" in args
+    assert "--hide-crash-restore-bubble" in args and "--start-fullscreen" in args  # full screen unless set off
 
 
 def test_without_wayland_it_adds_no_wayland_flags(tmp_path, panel_server):
@@ -120,7 +134,7 @@ def test_with_no_panel_answering_it_waits_and_then_opens_anyway(tmp_path):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]  # nothing listens here once it is closed
     args = run_script(tmp_path, port, wayland=False, wait_s=2)
-    assert f"--app=http://127.0.0.1:{port}/" in args  # the page then says it is connecting
+    assert f"--app=http://127.0.0.1:{port}/?screen=1" in args  # the page then says it is connecting
 
 
 def test_it_opens_the_browser_only_once_the_panel_answers(tmp_path):
@@ -140,3 +154,81 @@ def test_it_opens_the_browser_only_once_the_panel_answers(tmp_path):
     run_script(tmp_path, port, wayland=False, wait_s=20)
     opened_at = (tmp_path / "chromium-called").stat().st_mtime
     assert up_at and opened_at >= up_at[0]
+
+
+
+# ---- full screen, one window, the menu, opening it again ---------------------------------------
+
+def test_with_fullscreen_off_it_opens_a_window(tmp_path, panel_server):
+    args = run_script(tmp_path, panel_server, wayland=True, fullscreen=False)
+    assert "--start-maximized" in args and "--start-fullscreen" not in args
+
+
+def test_it_never_opens_a_second_window_but_replaces_the_open_one_when_asked(tmp_path, panel_server):
+    assert run_script(tmp_path, panel_server, wayland=True, already_open=True) == []
+    assert not (tmp_path / "pkill-called").exists()
+    args = run_script(tmp_path, panel_server, wayland=True, already_open=True, args=("--replace",))
+    assert "--start-fullscreen" in args
+    assert (tmp_path / "pkill-called").read_text().split() == ["-f", "--", f"--user-data-dir={profile_path()}"]
+
+
+def test_it_puts_the_panel_in_the_menu_and_says_when_the_launcher_changed(tmp_path):
+    from meshcore_net import panelscreen
+    setup(tmp_path)
+    _, _, menu, changed = panelscreen.install(tmp_path, 8765)
+    assert changed and menu.exists() and f"Exec={tmp_path / SCRIPT_NAME}\n" in menu.read_text()
+    assert "Categories=Utility;" in menu.read_text() and "Autostart" not in menu.read_text()
+    assert panelscreen.install(tmp_path, 8765)[3] is False  # the same again: unchanged
+    assert panelscreen.install(tmp_path, 8765, fullscreen=False)[3] is True
+    assert menu in panelscreen.remove(tmp_path) and not menu.exists()
+
+
+def test_the_upgrader_opens_it_again_only_if_it_is_open_and_its_launcher_changed(tmp_path, monkeypatch, capsys):
+    from meshcore_net import panelscreen
+    setup(tmp_path)
+    opened = []
+    monkeypatch.setattr(panelscreen, "open_window", lambda home: opened.append(home))
+    monkeypatch.setattr(panelscreen, "is_open", lambda profile=None: False)
+    assert cli.main(["--home", str(tmp_path), "install-panel", "--open-if-changed"]) == 0
+    assert opened == []  # closed by the operator: it stays closed
+    path = tmp_path / "config.toml"
+    path.write_text(path.read_text().replace("fullscreen = true", "fullscreen = false"))
+    monkeypatch.setattr(panelscreen, "is_open", lambda profile=None: True)
+    assert cli.main(["--home", str(tmp_path), "install-panel", "--open-if-changed"]) == 0
+    assert opened == [tmp_path]  # open, and its launcher changed: opened again with the new one
+    assert cli.main(["--home", str(tmp_path), "install-panel", "--open-if-changed"]) == 0
+    assert opened == [tmp_path]  # unchanged: left alone
+    assert cli.main(["--home", str(tmp_path), "install-panel", "--open"]) == 0
+    assert opened == [tmp_path, tmp_path]
+
+
+def test_opening_from_a_service_goes_through_the_users_session(tmp_path, monkeypatch):
+    """The upgrader is a oneshot system service: systemd ends what it leaves running, so the
+    window is started in the user's own session (systemd-run --user), on their Wayland display."""
+    from meshcore_net import panelscreen
+    runtime = tmp_path / "run"
+    (runtime / "systemd").mkdir(parents=True)
+    (runtime / "wayland-0").touch()
+    (runtime / "wayland-0.lock").touch()
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(panelscreen.shutil, "which", lambda name: f"/usr/bin/{name}")
+    ran = []
+    monkeypatch.setattr(panelscreen.subprocess, "run", lambda command, **kw: ran.append(command))
+    command = panelscreen.open_window(tmp_path)
+    assert ran == [command]
+    assert command[:4] == ["systemd-run", "--user", "--collect", "--quiet"]
+    assert f"--setenv=XDG_RUNTIME_DIR={runtime}" in command and "--setenv=WAYLAND_DISPLAY=wayland-0" in command
+    assert command[-2:] == [str(tmp_path / SCRIPT_NAME), "--replace"]
+
+
+def test_the_fullscreen_setting_is_read_and_written_and_a_bad_one_says_why():
+    from meshcore_net.localconfig import PanelSettings, render
+    from meshcore_net.radio import RadioSettings
+    assert PanelSettings.parse({}).fullscreen is True
+    assert PanelSettings.parse({"fullscreen": False}).fullscreen is False
+    bad = PanelSettings.parse({"enabled": True, "fullscreen": "yes"})
+    assert bad.problem == "fullscreen = 'yes' is not true or false" and not bad.on
+    text = render("kd5dx-1", "https://mcarc.org", RadioSettings(transport="usb"), "",
+                  PanelSettings(enabled=True, fullscreen=False))
+    assert "fullscreen = false" in text

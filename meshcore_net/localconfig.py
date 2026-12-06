@@ -51,6 +51,7 @@ class PanelSettings:
     enabled: bool = False
     listen: str = "local"
     port: int = PANEL_PORT
+    fullscreen: bool = True  # on this computer's screen: fill it (no window frame), or a window
     problem: str | None = None
 
     @property
@@ -62,7 +63,11 @@ class PanelSettings:
         if not isinstance(raw, dict):
             return cls(problem="[panel] is not a table")
         enabled, listen, port = raw.get("enabled", False), raw.get("listen", "local"), raw.get("port", PANEL_PORT)
+        fullscreen = raw.get("fullscreen", True)
         problems = []
+        if not isinstance(fullscreen, bool):
+            problems.append(f"fullscreen = {fullscreen!r} is not true or false")
+            fullscreen = True
         if not isinstance(enabled, bool):
             problems.append(f"enabled = {enabled!r} is not true or false")
             enabled = False
@@ -73,7 +78,8 @@ class PanelSettings:
         if type(port) is not int or not 1024 <= port <= 65535:
             problems.append(f"port = {port!r} is not a port from 1024 to 65535")
             port = PANEL_PORT
-        return cls(enabled=enabled, listen=listen, port=port, problem="; ".join(problems) or None)
+        return cls(enabled=enabled, listen=listen, port=port, fullscreen=fullscreen,
+                   problem="; ".join(problems) or None)
 
 
 def default_home() -> Path:
@@ -164,4 +170,5 @@ token_env = {q(token_env)}   # the token method instead: the environment variabl
 enabled = {"true" if panel.enabled else "false"}   # the station's own page, on this computer's screen: http://127.0.0.1:{panel.port}/
 listen = {q(panel.listen)}   # local: this computer only; lan: the home Wi-Fi too, with a PIN (meshcorenet panel-pin)
 port = {int(panel.port)}
+fullscreen = {"true" if panel.fullscreen else "false"}   # fill this computer's screen; false: a window
 """
