@@ -128,7 +128,9 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 With `enabled = true` under `[panel]` in `config.toml`, the station serves a page of its own
 at http://127.0.0.1:8765/, for the screen of the computer it runs on: the net and its
 check-ins with their paths, everything said on the channel, and the radio, the website and
-the outbox. It works with the internet down. It is off unless turned on, and answers only
+the outbox. It works with the internet down. The channel's last 200 messages are kept on this
+computer (never sent to the website), so they are on the screen again after a restart, an
+upgrade or a power cut. It is off unless turned on, and answers only
 that computer unless told otherwise (below). A panel that cannot start is logged, and the
 station runs without it.
 
