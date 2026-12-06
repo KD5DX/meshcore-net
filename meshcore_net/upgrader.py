@@ -339,7 +339,9 @@ if [ -n "$reason" ]; then
   install "$from" && sh -c "$restart" && mcn upgrader verify --ref "$from" --since "$since" \
     || echo "going back to $from did not bring the station up either: look at journalctl -u meshcorenet" >&2
 fi
-if [ -e "{autostart}" ]; then mcn install-panel >/dev/null || true; fi
+# The panel's launcher, written again for this version; an open panel window that runs an older
+# launcher is opened again (full screen). Otherwise the page reloads itself on the new version.
+if [ -e "{autostart}" ]; then mcn install-panel --open-if-changed || true; fi
 mcn upgrader record --id "$id" --from "$from" --to "$to" --result "$result" --reason "$reason" \
   || rm -f "$home/{hold}"
 echo "done: $result"

@@ -215,6 +215,9 @@ def test_the_script_is_valid_bash_and_keeps_the_rule_in_order(tmp_path):
     places = [text.index(step) for step in order]
     assert places == sorted(places), "the steps are out of the rule's order"
     assert "flock -n 9" in text and 'uv tool install --force "$repo@$1"' in text
+    # an open panel window that runs an older launcher is opened again, full screen; a closed one stays closed
+    assert text.index("upgrader verify --ref \"$to\"") < text.index("install-panel --open-if-changed") \
+        < text.index('upgrader record --id "$id" --from "$from" --to "$to" --result "$result"')
 
 
 def test_the_units_run_every_15_minutes_and_when_asked(tmp_path):
