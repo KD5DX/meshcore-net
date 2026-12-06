@@ -108,10 +108,11 @@ def run_script(tmp_path, port: int, *, wayland: bool, wait_s: int = 5, fullscree
 
 def test_on_wayland_it_opens_the_panel_in_its_own_profile_on_wayland(tmp_path, panel_server):
     args = run_script(tmp_path, panel_server, wayland=True)
-    assert f"--app=http://127.0.0.1:{panel_server}/?screen=1" in args  # the page knows it is on this screen
+    assert f"--app=http://127.0.0.1:{panel_server}/?screen=1&full=1" in args  # this screen, full screen
     assert f"--user-data-dir={profile_path()}" in args
     assert args[0] == "--ozone-platform=wayland" and "--enable-wayland-ime" not in args
-    assert "--hide-crash-restore-bubble" in args and "--start-fullscreen" in args  # full screen unless set off
+    # A window: the page makes itself full screen, so it can leave it again (the corner button, the keyboard)
+    assert "--hide-crash-restore-bubble" in args and "--start-maximized" in args and "--start-fullscreen" not in args
 
 
 def test_without_wayland_it_adds_no_wayland_flags(tmp_path, panel_server):
@@ -134,7 +135,7 @@ def test_with_no_panel_answering_it_waits_and_then_opens_anyway(tmp_path):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]  # nothing listens here once it is closed
     args = run_script(tmp_path, port, wayland=False, wait_s=2)
-    assert f"--app=http://127.0.0.1:{port}/?screen=1" in args  # the page then says it is connecting
+    assert f"--app=http://127.0.0.1:{port}/?screen=1&full=1" in args  # the page then says it is connecting
 
 
 def test_it_opens_the_browser_only_once_the_panel_answers(tmp_path):
@@ -159,16 +160,16 @@ def test_it_opens_the_browser_only_once_the_panel_answers(tmp_path):
 
 # ---- full screen, one window, the menu, opening it again ---------------------------------------
 
-def test_with_fullscreen_off_it_opens_a_window(tmp_path, panel_server):
+def test_with_fullscreen_off_the_page_is_not_asked_to_fill_the_screen(tmp_path, panel_server):
     args = run_script(tmp_path, panel_server, wayland=True, fullscreen=False)
-    assert "--start-maximized" in args and "--start-fullscreen" not in args
+    assert f"--app=http://127.0.0.1:{panel_server}/?screen=1" in args and "--start-maximized" in args
 
 
 def test_it_never_opens_a_second_window_but_replaces_the_open_one_when_asked(tmp_path, panel_server):
     assert run_script(tmp_path, panel_server, wayland=True, already_open=True) == []
     assert not (tmp_path / "pkill-called").exists()
     args = run_script(tmp_path, panel_server, wayland=True, already_open=True, args=("--replace",))
-    assert "--start-fullscreen" in args
+    assert "--start-maximized" in args
     assert (tmp_path / "pkill-called").read_text().split() == ["-f", "--", f"--user-data-dir={profile_path()}"]
 
 
@@ -232,3 +233,22 @@ def test_the_fullscreen_setting_is_read_and_written_and_a_bad_one_says_why():
     text = render("kd5dx-1", "https://mcarc.org", RadioSettings(transport="usb"), "",
                   PanelSettings(enabled=True, fullscreen=False))
     assert "fullscreen = false" in text
+
+
+def test_the_policy_lets_only_the_panels_address_go_full_screen_and_needs_root(tmp_path, monkeypatch, capsys):
+    from meshcore_net import panelscreen
+    setup(tmp_path)
+    assert json.loads(panelscreen.policy_text(8765)) == {"AutomaticFullscreenAllowedForUrls": ["http://127.0.0.1:8765"]}
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    assert cli.main(["--home", str(tmp_path), "install-panel", "--policy"]) == 1
+    assert "sudo" in capsys.readouterr().err
+    policies = tmp_path / "policies"
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(panelscreen, "POLICY_DIR", policies)
+    monkeypatch.setattr(panelscreen.install_policy, "__defaults__", (policies,))
+    monkeypatch.setattr(panelscreen.remove_policy, "__defaults__", (policies,))
+    assert cli.main(["--home", str(tmp_path), "install-panel", "--policy"]) == 0
+    written = policies / panelscreen.POLICY_NAME
+    assert json.loads(written.read_text())["AutomaticFullscreenAllowedForUrls"] == ["http://127.0.0.1:8765"]
+    assert cli.main(["--home", str(tmp_path), "install-panel", "--policy", "--remove"]) == 0
+    assert not written.exists()

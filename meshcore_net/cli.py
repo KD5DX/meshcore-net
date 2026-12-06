@@ -793,18 +793,36 @@ def panel_pin(args: argparse.Namespace) -> int:
 
 
 def install_panel(args: argparse.Namespace) -> int:
-    from .panelscreen import (SCRIPT_NAME, desktop_path, desktop_text, install, is_open, menu_path, menu_text,
-                              open_window, remove, script_text)
+    from .panelscreen import (POLICY_DIR, POLICY_NAME, SCRIPT_NAME, desktop_path, desktop_text, install,
+                              install_policy, is_open, menu_path, menu_text, open_window, policy_text, remove,
+                              remove_policy, script_text)
 
     cfg = load_config(args)
     script = cfg.home / SCRIPT_NAME
+    if args.policy:
+        # Chromium's policy letting the panel go full screen with no touch: a system file, so root.
+        if os.geteuid() != 0:
+            exe = shutil.which("meshcorenet") or sys.argv[0]
+            print(f"meshcorenet: the full-screen policy is a system file ({POLICY_DIR / POLICY_NAME}): run\n"
+                  f"  sudo {exe} --home {cfg.home} install-panel --policy" + (" --remove" if args.remove else ""),
+                  file=sys.stderr)
+            return 1
+        if args.remove:
+            gone = remove_policy()
+            print(f"Removed {gone}." if gone else "No policy to remove.")
+            return 0
+        path = install_policy(cfg.panel.port)
+        print(f"Wrote {path}: the panel goes full screen by itself from the next time its window opens "
+              f"(meshcorenet install-panel --open, as the station's user).")
+        return 0
     if args.remove:
         gone = remove(cfg.home)
         print("Removed " + " and ".join(str(p) for p in gone) + "." if gone else "Nothing to remove.")
         return 0
     if args.print:
         print(f"# {script}\n{script_text(cfg.panel.port, fullscreen=cfg.panel.fullscreen)}\n"
-              f"# {desktop_path()}\n{desktop_text(script)}\n# {menu_path()}\n{menu_text(script)}")
+              f"# {desktop_path()}\n{desktop_text(script)}\n# {menu_path()}\n{menu_text(script)}\n"
+              f"# {POLICY_DIR / POLICY_NAME} (sudo … install-panel --policy)\n{policy_text(cfg.panel.port)}")
         return 0
     if not cfg.panel.on:
         why = cfg.panel.problem or "it needs [panel] enabled = true"
@@ -995,6 +1013,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--print", action="store_true", help="only print what it would write")
     p.add_argument("--remove", action="store_true", help="take it away again")
     p.add_argument("--open", action="store_true", help="also open it now, closing the window that is open")
+    p.add_argument("--policy", action="store_true",
+                   help="(as root) let Chromium put the panel full screen with no touch; with --remove, take it away")
     p.add_argument("--open-if-changed", action="store_true",
                    help="open it again only if it is open and its launcher changed (the upgrader uses this)")
     p.set_defaults(func=install_panel)

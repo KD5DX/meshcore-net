@@ -18,19 +18,23 @@ It writes two files:
 
 ``meshcorenet install-panel --remove`` takes both away; ``--print`` shows them.
 
-**Full screen** (``[panel] fullscreen``, on unless set to false): the window opens with
-``--start-fullscreen``, which on the Pi's labwc desktop fills the screen with no frame and no
-taskbar, and stays so when the page reloads. That is how an upgrade reaches the screen: the page
-reloads itself when the station's version changes (panel.js), so it loads the new code and stays
-full screen, with nothing to relaunch. The page is opened as ``/?screen=1``, so it knows it is on
-the station's own screen: there its corner button closes the panel (``window.close()``, which an
-``--app`` window with one page allows), since a touchscreen has no key to leave full screen. The
-same script is also in the desktop's menu (*MeshCoreNet panel*), to open it again. It never opens
-a second window; with ``--replace`` it closes the open one first (``install-panel --open``).
+**Full screen** (``[panel] fullscreen``, on unless set to false). The window opens maximized,
+and the page makes itself full screen (the Fullscreen API), so that it can also leave it: by its
+corner button, and while its Say box has the focus, since the Pi's on-screen keyboard cannot show
+over a full-screen window (the operator found both on 2026-12-05, when the launcher used
+``--start-fullscreen``, which a page cannot leave). The page is opened as ``/?screen=1`` (it is
+on the station's own screen) and ``&full=1`` when full screen is the setting; the corner button's
+choice then overrides it, remembered by the page. Chromium lets a page go full screen without a
+touch only where a policy allows it: ``sudo meshcorenet install-panel --policy`` writes one, for
+the panel's address only (``AutomaticFullscreenAllowedForUrls``, tried on the Pi). Without it the
+first touch does it. After an upgrade the page reloads itself and goes full screen again. The
+same script is also in the desktop's menu (*MeshCoreNet panel*). It never opens a second window;
+with ``--replace`` it closes the open one first (``install-panel --open``).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -64,7 +68,7 @@ def profile_path() -> Path:
 
 def script_text(port: int, python: str = sys.executable, profile: Path | None = None, fullscreen: bool = True) -> str:
     url = f"http://127.0.0.1:{port}/"
-    size = "--start-fullscreen" if fullscreen else "--start-maximized"
+    page = f"{url}?screen=1" + ("&full=1" if fullscreen else "")
     return f"""#!/bin/sh
 # Made by `meshcorenet install-panel`: opens the station's panel on this computer's screen.
 # Run `meshcorenet install-panel` again rather than editing this.
@@ -110,7 +114,7 @@ if [ -z "$browser" ]; then
     exit 1
 fi
 set -- --user-data-dir="$profile" --no-first-run --no-default-browser-check --password-store=basic \\
-    --noerrdialogs --hide-crash-restore-bubble {size} --app="${{url}}?screen=1"
+    --noerrdialogs --hide-crash-restore-bubble --start-maximized --app={shlex.quote(page)}
 if [ -n "$WAYLAND_DISPLAY" ]; then
     set -- --ozone-platform=wayland "$@"
 fi
@@ -127,6 +131,31 @@ Exec={script}
 Terminal=false
 X-GNOME-Autostart-enabled=true
 """
+
+
+POLICY_DIR = Path("/etc/chromium/policies/managed")
+POLICY_NAME = "meshcorenet-panel.json"
+
+
+def policy_text(port: int) -> str:
+    """Chromium's managed policy letting the panel's own address go full screen without a touch."""
+    return json.dumps({"AutomaticFullscreenAllowedForUrls": [f"http://127.0.0.1:{port}"]}, indent=1) + "\n"
+
+
+def install_policy(port: int, policy_dir: Path = POLICY_DIR) -> Path:
+    """Write the policy (needs root). Chromium reads it when it starts."""
+    policy_dir.mkdir(parents=True, exist_ok=True)
+    path = policy_dir / POLICY_NAME
+    _write(path, policy_text(port), 0o644)
+    return path
+
+
+def remove_policy(policy_dir: Path = POLICY_DIR) -> Path | None:
+    path = policy_dir / POLICY_NAME
+    if path.exists():
+        path.unlink()
+        return path
+    return None
 
 
 def menu_text(script: Path) -> str:
