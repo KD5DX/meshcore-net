@@ -119,6 +119,8 @@ CASES = [
                                               "Not answered on the channel: 'KJ5HST' asked NEWS 2 again within a minute"),
      []),
     ("a check-in entered on the console, with who entered it (1.12)", entered_batch(), []),
+    ("who entered a message is a callsign (1.12)", mutated(1, 0, "data.by", "X" * 21),
+     ["events[0].data.by: must be at most 20 characters"]),
     ("console command accepted as text", console_batch(accepted="no"),
      ["events[0].data.accepted: must be true or false"]),
     ("console command id zero", console_batch(id=0), ["events[0].data.id: must be between 1 and 9007199254740991"]),
