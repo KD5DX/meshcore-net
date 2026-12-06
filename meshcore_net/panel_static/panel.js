@@ -736,24 +736,75 @@
   try { saved = localStorage.getItem("panel-tab"); } catch (e) { /* private mode */ }
   show(TABS.includes(saved) ? saved : "net");
 
-  // On the station's own screen (the launcher opens it as /?screen=1, full screen: panelscreen.py)
-  // a touchscreen has no key to leave full screen, so the corner button closes the panel instead;
-  // the desktop's menu opens it again. Elsewhere (a phone, a computer) it toggles full screen.
-  const onStationScreen = new URLSearchParams(location.search).get("screen") === "1";
+  // Full screen. Elsewhere (a phone, a computer) the corner button toggles it. On the station's
+  // own screen (the launcher opens the page as /?screen=1 in a window, &full=1 when full screen is
+  // the setting: panelscreen.py) full screen is the screen's resting state. On the Pi, Chromium in
+  // full screen takes taps on its own page (the tabs, the buttons) but neither a dropdown's pick
+  // nor the on-screen keyboard's taps (the operator, 2026-12-05). So, with &full=1:
+  // - it goes full screen by itself when it loads, and again 2 minutes after the last touch.
+  //   Chromium allows that with no touch only where a policy says so (install-panel --policy);
+  // - touching a text box or a dropdown leaves full screen first (the operator: "when text input
+  //   is touched, not navigation buttons at the bottom"), and the dropdown opens once the panel
+  //   is a window;
+  // - in a window, the corner button goes full screen at once.
+  const IDLE_FULL_MS = 2 * 60000;
+  const params = new URLSearchParams(location.search);
+  const onStationScreen = params.get("screen") === "1";
+  const restFull = onStationScreen && params.get("full") === "1";
   const full = $("full");
-  if (onStationScreen) {
-    const close = $("close");
-    close.hidden = false;
-    close.addEventListener("click", async () => {
-      if (await confirmed("Close the panel? To open it again: the desktop's menu, then MeshCoreNet panel. " +
-          "The station runs on either way.", "Close the panel")) window.close();
-    });
-  } else if (document.fullscreenEnabled) {
+  let touchedAt = Date.now();
+
+  function enterFullscreen() {
+    if (!document.fullscreenEnabled || document.fullscreenElement) return Promise.resolve();
+    return document.documentElement.requestFullscreen();
+  }
+
+  /** The corner button shows what it does: corners out to go full screen, in to leave it. */
+  function markFull() {
+    const on = !!document.fullscreenElement;
+    full.setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
+    const path = full.querySelector("path");
+    const shape = on ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
+    if (path) path.setAttribute("d", shape);
+  }
+
+  /** Back to full screen when the screen has rested: nobody has touched it for IDLE_FULL_MS. */
+  function rest() {
+    if (!restFull || document.fullscreenElement || Date.now() - touchedAt < IDLE_FULL_MS) return;
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    enterFullscreen().catch(() => {});
+  }
+
+  if (document.fullscreenEnabled) {
     full.hidden = false;
     full.addEventListener("click", () => {
-      if (document.fullscreenElement) document.exitFullscreen();
-      else document.documentElement.requestFullscreen().catch(() => {});
+      touchedAt = Date.now();
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else enterFullscreen().catch(() => {});
     });
+    document.addEventListener("fullscreenchange", markFull);
+    markFull();
+  }
+  if (restFull) {
+    for (const what of ["pointerdown", "keydown", "input"]) {
+      document.addEventListener(what, () => { touchedAt = Date.now(); }, true);
+    }
+    document.addEventListener("pointerdown", (event) => {
+      const field = event.target.closest && event.target.closest("input, textarea, select");
+      if (!field || !document.fullscreenElement) return;
+      if (field.tagName === "SELECT") {
+        // Its list would open in full screen and take no pick: open it once the panel is a window.
+        event.preventDefault();
+        document.addEventListener("fullscreenchange", () => {
+          field.focus();
+          try { field.showPicker(); } catch (e) { /* the next touch opens it */ }
+        }, { once: true });
+      }
+      document.exitFullscreen().catch(() => {});
+    }, true);
+    setInterval(rest, 5000);
+    touchedAt = 0; // rested already: full screen as soon as the page loads
+    rest();
   }
 
   setInterval(tick, 1000);
