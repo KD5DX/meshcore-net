@@ -67,6 +67,10 @@ PANEL_KEEP = 50  # panel requests remembered with their answers: a retried reque
 PANEL_VERBS = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "STATUS", "UPGRADE")
 OPENING = ("OPEN", "DRILL", "EMERGENCY")
 SAYS_PER_MINUTE = 6  # the panel's Say: messages on the channel in any minute
+# These carry the ARES passcode, so a text typed for the air that holds one never goes out.
+PASSCODE_VERBS = ("ACTIVATE", "NCS")
+NEVER_ON_AIR = ("Never on the air: an ARES activation or handover goes by direct message to the station, "
+                "or on the website's console.")
 
 # Every answer on the channel floods every repeater in range, so answers are rationed.
 ANSWER_COOLDOWN = MINUTE  # a question or a refusal: one answer per sender per command word in this time
@@ -352,6 +356,14 @@ def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | N
     verb = parts[1].upper()
     # An EmCom exercise is the drill kind: "!net exercise" is taught, "!net drill" still works.
     return ("DRILL" if verb == "EXERCISE" else verb), parts[2] if len(parts) > 2 else None
+
+
+def said_by(call: str, text: str) -> str:
+    """What goes on the air when someone speaks through the station (the panel's Say): their
+    callsign in parentheses, then the text. The channel reads ``MCARC NetBot: (KJ5HST) Club party
+    at 11``: MeshCore puts the station's own name and a colon in front of everything it sends, so
+    the callsign cannot go inside the name."""
+    return f"({call}) {text}"
 
 
 def _dm_command(text: str) -> tuple[str | None, list[str]]:
@@ -1344,39 +1356,43 @@ class Engine:
                 Log("info", f"panel {cmd.text!r} from {by}: {reply}")] + actions + [
             self._panel_answer(cmd.req_id, reply, done)]
 
+    def _say_refusal(self, typed: str, said: str, now: int) -> str | None:
+        """Why a text someone typed for the air (the panel's Say) may not go out as ``said``, or
+        None: at most SAYS_PER_MINUTE go out in any minute."""
+        self.s["says"] = [t for t in self.s["says"] if now - t < MINUTE]
+        size = channel_bytes(self.node_name, said)
+        if not typed:
+            return "There is nothing to say."
+        if any(ord(c) < 32 or ord(c) == 127 for c in typed):
+            return "Say it on one line, with no control characters."
+        if parse_command(typed, bang=True)[0] in PASSCODE_VERBS:
+            return NEVER_ON_AIR  # these carry the ARES passcode: never said on the air
+        if size > MESSAGE_MAX_BYTES:
+            return (f"Too long: {size} bytes with the station's name and your callsign in front, and the "
+                    f"most is {MESSAGE_MAX_BYTES}. Shorten it.")
+        if len(self.s["says"]) >= SAYS_PER_MINUTE:
+            return f"At most {SAYS_PER_MINUTE} messages a minute: wait a moment."
+        if self.health.radio != "ok":
+            return "The radio is not connected."
+        return None
+
     def _panel_say(self, say: PanelSay, now: int) -> list[Action]:
         """Say something on the channel from the panel. Never through ``_say``: that needs an open
         net, fills templates, and counts against a net's announcements, so Says would silence
         them. Too long is refused, never cut.
 
         The callsign of whoever typed it goes on the air in front of the text ("MCARC NetBot:
-        KJ5HST: Club party at 11"), so listeners know who is speaking through the station."""
+        (KJ5HST) Club party at 11"), so listeners know who is speaking through the station."""
         again = self._panel_again(say.req_id)
         if again is not None:
             return [again]
         by = say.by.strip().upper()[:20]
         typed = say.text.strip()
-        text = f"{by}: {typed}"  # what goes on the air, after the station's name
-        self.s["says"] = [t for t in self.s["says"] if now - t < MINUTE]
-        size = channel_bytes(self.node_name, text)
-        refusal = None
+        text = said_by(by, typed)  # what goes on the air, after the station's name
         if by not in self.config.operators:
             refusal = self._not_operator(by)
-        elif not typed:
-            refusal = "There is nothing to say."
-        elif any(ord(c) < 32 or ord(c) == 127 for c in typed):
-            refusal = "Say it on one line, with no control characters."
-        elif parse_command(typed, bang=True)[0] in ("ACTIVATE", "NCS"):
-            # These carry the ARES passcode: never said on the air.
-            refusal = ("Never on the air: an ARES activation or handover goes by direct message to the station, "
-                       "or on the website's console.")
-        elif size > MESSAGE_MAX_BYTES:
-            refusal = (f"Too long: {size} bytes with the station's name and your callsign in front, and the "
-                       f"most is {MESSAGE_MAX_BYTES}. Shorten it.")
-        elif len(self.s["says"]) >= SAYS_PER_MINUTE:
-            refusal = f"At most {SAYS_PER_MINUTE} messages a minute: wait a moment."
-        elif self.health.radio != "ok":
-            refusal = "The radio is not connected."
+        else:
+            refusal = self._say_refusal(typed, text, now)
         if refusal is not None:
             return [Log("info", f"panel say from {by} refused: {refusal}"),
                     self._panel_answer(say.req_id, refusal, False)]
