@@ -56,6 +56,14 @@ def opened_batch(**data) -> dict:
     return body
 
 
+def entered_batch() -> dict:
+    """Fixture batch 2's check-in as one an officer typed on the console (1.12): the station's node
+    is the sender, ``by`` is who entered it, and there are no hops."""
+    body = mutated(1, 0, "data.by", "KJ5HST")
+    body["events"][0]["data"].update(sender="KD5DX NetBot", text="!net qni N0CALL Alex Castroville el09", hops=None)
+    return body
+
+
 # An ARES net a coordinator activated (1.7 record): an emergency net has no slug or date.
 ACTIVATED = dict(kind="emergency", net_slug=DELETE, date=DELETE, opened_by="KI5VKS", activated_by="KI5VKS",
                  ncs="KG5OMX", purpose="Flooding on the Medina")
@@ -106,6 +114,11 @@ CASES = [
     ("console command", console_batch(), []),
     ("console command with an empty reply", console_batch(reply=""), []),
     ("console command refused", console_batch(accepted=False), []),
+    ("a command typed on the console, its answers one per line (1.12)",
+     console_batch(text="!net news 2", reply="@KJ5HST Open Source AMBE, Ham Radio horror podcast, more...\n"
+                                              "Not answered on the channel: 'KJ5HST' asked NEWS 2 again within a minute"),
+     []),
+    ("a check-in entered on the console, with who entered it (1.12)", entered_batch(), []),
     ("console command accepted as text", console_batch(accepted="no"),
      ["events[0].data.accepted: must be true or false"]),
     ("console command id zero", console_batch(id=0), ["events[0].data.id: must be between 1 and 9007199254740991"]),

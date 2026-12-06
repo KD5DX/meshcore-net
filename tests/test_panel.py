@@ -896,8 +896,8 @@ def test_a_say_from_the_panel_during_a_net_reaches_the_website_with_who_typed_it
         assert status == 200 and json.loads(raw) == {"reply": "On its way to the channel.", "accepted": True}
         await until(lambda: any(e["type"] == "net.message" and e["data"].get("by") for e in site.stored.values()))
         said = [e["data"] for e in site.stored.values() if e["type"] == "net.message" and e["data"].get("by")]
-        assert said[0]["text"] == "KJ5HST: Shelter needs water" and said[0]["by"] == "KJ5HST" and said[0]["kind"] == "bot"
-        assert radio.channel_sends[-1][0] == "KJ5HST: Shelter needs water"
+        assert said[0]["text"] == "(KJ5HST) Shelter needs water" and said[0]["by"] == "KJ5HST" and said[0]["kind"] == "bot"
+        assert radio.channel_sends[-1][0] == "(KJ5HST) Shelter needs water"
         await finish(st, tasks)
     asyncio.run(t())
 
@@ -1156,11 +1156,11 @@ def test_what_became_of_a_send_is_saved_at_once(tmp_path):
     st = make(tmp_path, Clock())
     st.engine = SimpleNamespace(node_name="KD5DX NetBot")
     state = PanelState(st)
-    send = Send("KJ5HST: club party at 11", int(T0))
+    send = Send("(KJ5HST) club party at 11", int(T0))
     state._sending(send, int(T0) * 1000)
     state._save_feed()
     state.outcome(send, "sent")  # and then the station stops, with nothing else said
     restored = PanelState(st)
     restored._restore_feed()
     assert [(line["text"], line["status"]) for line in restored._feed.values()] == [
-        ("KJ5HST: club party at 11", "sent")]
+        ("(KJ5HST) club party at 11", "sent")]

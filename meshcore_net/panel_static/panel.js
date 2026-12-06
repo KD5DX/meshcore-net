@@ -539,7 +539,7 @@
     if (answer) setReply("reply", answer.reply, answer.accepted);
   }
 
-  // A Say goes on the air as "<station>: <callsign>: <text>": the station puts the callsign of
+  // A Say goes on the air as "<station>: (<callsign>) <text>": the station puts the callsign of
   // whoever typed it in front, so listeners know who is speaking.
   const SAY_OUTCOME = {
     sent: ["Sent.", true],
@@ -552,7 +552,7 @@
   let sayClear = null;
 
   /** What goes on the air after the station's name: the callsign, then the text. */
-  const onAir = (text) => (by ? `${by}: ${text}` : text);
+  const onAir = (text) => (by ? `(${by}) ${text}` : text);
 
   function sayBytes() {
     const name = (state && state.station.node_name) || "";
@@ -560,7 +560,7 @@
   }
 
   /** The text's own bytes against the room the station's name and the callsign leave
-      ("MCARC NetBot: KJ5HST: " takes 22). */
+      ("MCARC NetBot: (KJ5HST) " takes 23). */
   function sayCount() {
     const name = (state && state.station.node_name) || "";
     const room = 160 - new TextEncoder().encode(`${name}: ${onAir("")}`).length;

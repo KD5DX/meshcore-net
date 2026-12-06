@@ -121,12 +121,12 @@ def test_a_say_during_a_net_is_in_its_record_with_who_typed_it_and_spends_no_ann
     spent = run.engine.net["sent"]
     actions = say(run, "s1", "Shelter at the high school needs water")
     [send] = sends(actions)
-    assert send.text == "KJ5HST: Shelter at the high school needs water" and answers(actions)[0].accepted
+    assert send.text == "(KJ5HST) Shelter at the high school needs water" and answers(actions)[0].accepted
     assert send.record.type == "net.message"
     assert {k: send.record.data[k] for k in ("kind", "sender", "by", "text")} == {
-        "kind": "bot", "sender": BOT, "by": "KJ5HST", "text": "KJ5HST: Shelter at the high school needs water"}
+        "kind": "bot", "sender": BOT, "by": "KJ5HST", "text": "(KJ5HST) Shelter at the high school needs water"}
     # the record's id is the id of what went on the air, so the copies the station hears match it
-    on_air = f"{BOT}: KJ5HST: Shelter at the high school needs water"
+    on_air = f"{BOT}: (KJ5HST) Shelter at the high school needs water"
     assert send.record.data["msg"] == message_id(send.sender_ts, on_air)
     assert run.engine.net["sent"] == spent
 
@@ -135,7 +135,7 @@ def test_a_say_goes_on_the_air_with_the_callsign_of_whoever_typed_it_in_front():
     run = Run(config(occurrences=()))
     for i, by in enumerate(["KJ5HST", " kd5dx "]):
         [send] = sends(say(run, f"s{i}", "  Club party Saturday at 11  ", by=by))
-        assert send.text == f"{by.strip().upper()}: Club party Saturday at 11"
+        assert send.text == f"({by.strip().upper()}) Club party Saturday at 11"
 
 
 def test_a_say_outside_a_net_goes_out_and_is_recorded_nowhere():
@@ -148,7 +148,7 @@ def test_a_say_outside_a_net_goes_out_and_is_recorded_nowhere():
 
 def test_a_say_too_long_is_refused_never_cut():
     run = Run(config(occurrences=()))
-    room = MESSAGE_MAX_BYTES - channel_bytes(BOT, "KJ5HST: ")
+    room = MESSAGE_MAX_BYTES - channel_bytes(BOT, "(KJ5HST) ")
     assert sends(say(run, "s1", "x" * room))  # exactly 160 bytes with the name and the callsign: goes
     actions = say(run, "s2", "x" * (room + 1))
     [answer] = answers(actions)
@@ -232,14 +232,14 @@ def test_a_command_typed_in_say_goes_out_and_runs_as_its_typists_answered_on_the
     run = Run(config(occurrences=()))
     actions = say(run, "s1", "!net status")
     texts = [s.text for s in sends(actions)]
-    assert texts[0] == "KJ5HST: !net status"  # as typed, as before
+    assert texts[0] == "(KJ5HST) !net status"  # as typed, as before
     assert texts[1].startswith("@KJ5HST Idle.") and len(texts) == 2  # then the station's answer, on the air
     assert answers(actions)[0].accepted
     assert run.events("command")[-1].data == {"from_call": "KJ5HST", "text": "!net status", "accepted": True,
                                              "reason": None, "via": "panel"}
     opened = say(run, "s2", "!net open 30", at=run.now + MINUTE)
     assert run.engine.net is not None and len(run.events("net.opened")) == 1
-    assert sends(opened)[0].text == "KJ5HST: !net open 30"
+    assert sends(opened)[0].text == "(KJ5HST) !net open 30"
     run.assert_valid()
 
 
@@ -247,7 +247,7 @@ def test_a_say_that_is_not_a_command_or_is_a_check_in_is_only_said():
     run = Run(config(occurrences=()))
     for i, text in enumerate(["net starts at 7:30", "!net qni KJ5HST Terrell Castroville", "!netting"]):
         actions = say(run, f"s{i}", text, at=run.now + i * MINUTE)
-        assert [s.text for s in sends(actions)] == [f"KJ5HST: {text}"], text
+        assert [s.text for s in sends(actions)] == [f"(KJ5HST) {text}"], text
     assert run.events("command") == []
 
 
