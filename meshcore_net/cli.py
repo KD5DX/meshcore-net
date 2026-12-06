@@ -793,7 +793,8 @@ def panel_pin(args: argparse.Namespace) -> int:
 
 
 def install_panel(args: argparse.Namespace) -> int:
-    from .panelscreen import SCRIPT_NAME, desktop_path, desktop_text, install, remove, script_text
+    from .panelscreen import (SCRIPT_NAME, desktop_path, desktop_text, install, is_open, menu_path, menu_text,
+                              open_window, remove, script_text)
 
     cfg = load_config(args)
     script = cfg.home / SCRIPT_NAME
@@ -802,16 +803,29 @@ def install_panel(args: argparse.Namespace) -> int:
         print("Removed " + " and ".join(str(p) for p in gone) + "." if gone else "Nothing to remove.")
         return 0
     if args.print:
-        print(f"# {script}\n{script_text(cfg.panel.port)}\n# {desktop_path()}\n{desktop_text(script)}")
+        print(f"# {script}\n{script_text(cfg.panel.port, fullscreen=cfg.panel.fullscreen)}\n"
+              f"# {desktop_path()}\n{desktop_text(script)}\n# {menu_path()}\n{menu_text(script)}")
         return 0
     if not cfg.panel.on:
         why = cfg.panel.problem or "it needs [panel] enabled = true"
         print(f"meshcorenet: the panel is off in {cfg.home / CONFIG_FILE} ({why}): turn it on, restart the station, "
               "then run this again", file=sys.stderr)
         return 1
-    script, desktop = install(cfg.home, cfg.panel.port)
-    print(f"Wrote {script} and {desktop}.\nThe panel opens on this screen at every login, once the station "
-          f"serves it. To open it now: {script} &")
+    was_open = is_open()
+    script, desktop, menu, changed = install(cfg.home, cfg.panel.port, cfg.panel.fullscreen)
+    how = "full screen" if cfg.panel.fullscreen else "in a window"
+    if args.open or (args.open_if_changed and changed and was_open):
+        # The upgrader asks for --open-if-changed: an open window runs the old launcher until it
+        # is opened again; a window the operator closed stays closed.
+        open_window(cfg.home)
+        print(f"Wrote {script}; opened the panel on this screen, {how}.")
+        return 0
+    if args.open_if_changed:
+        print(f"Wrote {script}" + ("" if changed else " (unchanged)") + "; the panel's window was left as it is.")
+        return 0
+    print(f"Wrote {script}, {desktop} and {menu}.\nThe panel opens on this screen, {how}, at every login, once "
+          f"the station serves it, and from the menu (MeshCoreNet panel). To open it now: meshcorenet install-panel "
+          f"--open")
     return 0
 
 
@@ -980,6 +994,9 @@ def main(argv: list[str] | None = None) -> int:
     p = command("install-panel", help="open the station's panel on this computer's screen at login (Linux desktop)")
     p.add_argument("--print", action="store_true", help="only print what it would write")
     p.add_argument("--remove", action="store_true", help="take it away again")
+    p.add_argument("--open", action="store_true", help="also open it now, closing the window that is open")
+    p.add_argument("--open-if-changed", action="store_true",
+                   help="open it again only if it is open and its launcher changed (the upgrader uses this)")
     p.set_defaults(func=install_panel)
 
     demo = command("panel-demo", help="the station's panel on this computer, showing a pretend net: no radio, "
