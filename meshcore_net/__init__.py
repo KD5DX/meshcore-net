@@ -7,7 +7,7 @@ and website adapters carry those actions out.
 
 import logging
 
-__version__ = "1.0.1"
+__version__ = "1.1.0rc1"
 
 # Commands that do not set up logging (doctor, status) must not print the station's log
 # lines through Python's last-resort handler. `meshcorenet run` sets up logging itself.
