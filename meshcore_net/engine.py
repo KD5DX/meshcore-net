@@ -913,9 +913,9 @@ class Engine:
                 Reply(key, DM_POINTER.format(channel=self.config.channel))]
 
     def _channel_command(self, m: ChannelMessage, sender: str, body: str, verb: str, arg: str | None,
-                         now: int) -> list[Action]:
+                         now: int, via: str | None = None) -> list[Action]:
         """A ``!net`` command heard on the net channel: run it once, tell the website, and
-        answer on the channel."""
+        answer on the channel. ``via``: "panel" for one typed in the panel's Say box."""
         if not self._first_time(m):
             return []
         call = operator_call(sender, self.config.operators)
@@ -934,7 +934,7 @@ class Engine:
             out += logs
             reason = UPGRADING if held else None
         out += [Emit("command", now, {"from_call": who[:20], "text": body[:500],
-                                      "accepted": reason is None, "reason": reason})]
+                                      "accepted": reason is None, "reason": reason} | ({"via": via} if via else {}))]
         if reason:
             out.append(Log("warning", f"refused {body!r} on the channel from {sender!r}: {reason}"))
             return out + self._answer(sender, who, verb, REFUSED[reason], now)
@@ -1366,6 +1366,10 @@ class Engine:
             refusal = "There is nothing to say."
         elif any(ord(c) < 32 or ord(c) == 127 for c in typed):
             refusal = "Say it on one line, with no control characters."
+        elif parse_command(typed, bang=True)[0] in ("ACTIVATE", "NCS"):
+            # These carry the ARES passcode: never said on the air.
+            refusal = ("Never on the air: an ARES activation or handover goes by direct message to the station, "
+                       "or on the website's console.")
         elif size > MESSAGE_MAX_BYTES:
             refusal = (f"Too long: {size} bytes with the station's name and your callsign in front, and the "
                        f"most is {MESSAGE_MAX_BYTES}. Shorten it.")
@@ -1386,8 +1390,15 @@ class Engine:
                 "text": text, "kind": "bot", "station": self.config.club_call, "grid": None, "loc": None, "hops": 0,
                 "snr": None, "by": by})
         where = f"net {net['id']}" if net else "no net open: not recorded"
-        return [Send(text, ts, record=record), Log("info", f"panel say from {by} ({where}): {text!r}"),
-                self._panel_answer(say.req_id, "On its way to the channel.", True)]
+        out: list[Action] = [Send(text, ts, record=record), Log("info", f"panel say from {by} ({where}): {text!r}"),
+                             self._panel_answer(say.req_id, "On its way to the channel.", True)]
+        verb, arg = parse_command(typed, bang=True)
+        if verb is not None and verb != "QNI":
+            # A command typed in Say runs as if its typist had sent it on the channel (the operator,
+            # 2026-12-05: "Run it, answer on the air"): it goes out as typed, then the station runs
+            # it as theirs and answers on the channel. A check-in stays text: the station is not them.
+            out += self._channel_command(ChannelMessage(text, ts), by, typed, verb, arg, now, via="panel")
+        return out
 
     def _ares_refusal(self, verb: str | None) -> str | None:
         """Why a command on the channel, from the console or from the panel is refused for ARES
