@@ -224,3 +224,37 @@ def test_the_website_accepts_the_panels_events(tmp_path):
     assert {e["type"] for e in events} >= {"command", "net.opened", "net.message"}
     body = {"schema": 1, "station": STATION, "events": events}
     assert website_problems(Path(os.environ["MCARC_DIR"]), [(body, STATION)], tmp_path) == [[]]
+
+
+# ---- a command typed in Say (the operator, 2026-12-05: "Run it, answer on the air") ----------
+
+def test_a_command_typed_in_say_goes_out_and_runs_as_its_typists_answered_on_the_channel():
+    run = Run(config(occurrences=()))
+    actions = say(run, "s1", "!net status")
+    texts = [s.text for s in sends(actions)]
+    assert texts[0] == "KJ5HST: !net status"  # as typed, as before
+    assert texts[1].startswith("@KJ5HST Idle.") and len(texts) == 2  # then the station's answer, on the air
+    assert answers(actions)[0].accepted
+    assert run.events("command")[-1].data == {"from_call": "KJ5HST", "text": "!net status", "accepted": True,
+                                             "reason": None, "via": "panel"}
+    opened = say(run, "s2", "!net open 30", at=run.now + MINUTE)
+    assert run.engine.net is not None and len(run.events("net.opened")) == 1
+    assert sends(opened)[0].text == "KJ5HST: !net open 30"
+    run.assert_valid()
+
+
+def test_a_say_that_is_not_a_command_or_is_a_check_in_is_only_said():
+    run = Run(config(occurrences=()))
+    for i, text in enumerate(["net starts at 7:30", "!net qni KJ5HST Terrell Castroville", "!netting"]):
+        actions = say(run, f"s{i}", text, at=run.now + i * MINUTE)
+        assert [s.text for s in sends(actions)] == [f"KJ5HST: {text}"], text
+    assert run.events("command") == []
+
+
+def test_a_say_carrying_the_ares_passcode_is_refused_and_nothing_goes_on_the_air():
+    run = Run(config(occurrences=()))
+    for i, text in enumerate(["!net activate 1234 emergency KJ5HST 90 Flooding", "!NET ncs 1234 KG5OMX"]):
+        actions = say(run, f"s{i}", text)
+        [answer] = answers(actions)
+        assert not sends(actions) and not answer.accepted and answer.reply.startswith("Never on the air"), text
+    assert run.events("command") == []
