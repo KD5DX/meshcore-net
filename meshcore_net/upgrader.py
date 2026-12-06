@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from .localconfig import STATUS_FILE
-from .upgrade import HOLD_FILE, LAST_FILE, NET_MARGIN_MS, PHASES, REQUEST_FILE, parse_hold, parse_last
+from .upgrade import HOLD_FILE, LAST_FILE, NET_MARGIN_MS, REQUEST_FILE, parse_hold, parse_last, read_hold
 
 API = "https://api.github.com/repos/KD5DX/meshcore-net/releases/latest"
 REPO = "git+https://github.com/KD5DX/meshcore-net"
@@ -169,10 +169,6 @@ def gate(status: Any, now_ms: int) -> str | None:
     radio = status.get("radio") or {}
     if not (isinstance(radio, dict) and radio.get("connected")):
         return "the radio is not connected"
-    upgrade = status.get("upgrade")
-    hold = upgrade.get("hold") if isinstance(upgrade, dict) else None
-    if isinstance(hold, dict) and hold.get("state") in PHASES:
-        return "an upgrade is already under way"
     return None
 
 
@@ -192,7 +188,11 @@ def check(home: Path, now_ms: int, api: str, mine: Installed) -> tuple[int, str]
         return NOTHING, f"{latest.tag} failed here before; waiting for a newer release"
     if mine.tag is not None and tag_key(mine.tag) >= tag_key(latest.tag):
         return NOTHING, f"up to date ({mine.tag})"
-    why = gate(_json(home / STATUS_FILE), now_ms)
+    hold = read_hold(home)
+    # The hold file, not the station's echo of it in status.json, which lags the file by up to a
+    # tick: a check just after an upgrade would see the lifted hold still "installing".
+    why = ("an upgrade is already under way" if hold is not None and now_ms < hold.ends_at()
+           else gate(_json(home / STATUS_FILE), now_ms))
     if why:
         return NOT_NOW, f"{latest.tag} is waiting: not now, {why}"
     return GO, f"{latest.tag} {mine.ref}"
