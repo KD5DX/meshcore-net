@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.11
+# MeshCoreNet station API: contract v1.12
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -232,14 +232,14 @@ At most **100 events** and **256 KB**. Each event is
 |---|---|
 | `net.opened` | `net` (own), `kind` (`scheduled`/`open`/`drill`/`emergency`), `title` ≤ 200, `channel` ≤ 100, `opens_at`, `closes_at` (after `opens_at`); `net_slug` and `date` (YYYY-MM-DD) required for `scheduled`, else `?`; `opened_by?` (callsign, for a commanded net); and (1.7, an EmCom exercise or an emergency net only) `activated_by?` (callsign ≤ 20) with `activated_node?` (12 hex), `ncs?` (callsign ≤ 20) with `ncs_node?` (12 hex), `purpose?` ≤ 100 |
 | `net.changed` | `net` (own), `closes_at` |
-| `net.message` | `net`, `msg` (hex, 8–64), `sender` ≤ 100, `text` ≤ 500, `kind` (`checkin`/`comment`/`bot`), `station?` (the sender's callsign) ≤ 40, `grid?` (Maidenhead), `loc?` `{lat, lon, src?}`, `hops?` 0–64, `snr?`, `by?` (1.5: for a `bot` message typed on the station's own panel, the callsign of who typed it) ≤ 20 |
+| `net.message` | `net`, `msg` (hex, 8–64), `sender` ≤ 100, `text` ≤ 500, `kind` (`checkin`/`comment`/`bot`), `station?` (the sender's callsign) ≤ 40, `grid?` (Maidenhead), `loc?` `{lat, lon, src?}`, `hops?` 0–64, `snr?`, `by?` (1.5: for a `bot` message typed on the station's own panel, the callsign of who typed it; 1.12: for a `checkin` or `comment` an officer typed on the website's console, the callsign of who entered it) ≤ 20 |
 | `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
 | `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
 | `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex: before 1.3, when commands came by direct message, the sender's key; from 1.8, for a direct message, the sender's node, 12 hex), `text` ≤ 500 (a passcode in it is masked: `••••`), `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`, from 1.6 `ares-off`, from 1.8 `activation-only`, `net-control-by-dm`, and for a direct message `stale`, `usage`, `no-passcode`, `locked-out`, `wrong-passcode`, `no-advert`, `not-a-coordinator`, `not-net-control`; from 1.11 `upgrading`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; 1.8: `dm` for a direct message; with either, `accepted` means it did what was asked, as in `console.command`) |
 | `net.control` | 1.7: who runs an ARES net from now on. `net` (own; an EmCom exercise or an emergency net), `ncs` (callsign) ≤ 20, `ncs_node?` (12 hex), `by` (callsign) ≤ 20, `by_node?` (12 hex), `why` (`pinned`/`handoff`) |
 | `operator.pinned` | Before 1.3 only (a station from 1.3 never sends it; a site still accepts it): `call`, `key_fp` (hex) |
-| `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, ARES nets turned off (1.6), a net already open or no net open, and `reply` says why) |
+| `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty; 1.12: for a typed `!net` command, what the station said on the channel in answer), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, ARES nets turned off (1.6), a net already open or no net open, and `reply` says why) |
 
 A `net.changed` for a net the site has no row for changes no row. Send `net.opened` first.
 The outbox's order does that.
@@ -311,14 +311,35 @@ station then asks only every 5 minutes.
   "commands": [ { "id": 41, "text": "NET OPEN 30", "by": "KJ5HST", "created_at": 1796693400000 } ] }
 ```
 
-- `text` is a command in the station's syntax (`NET OPEN 30`, `NET CLOSE`, …; the `!` the
-  channel requires is optional here), so the station runs it exactly as it would run a
-  member's `!net` command on the channel.
+- `text` is a command in the station's syntax (`NET OPEN 30`, `NET CLOSE`, …), which the
+  console's buttons send. The station runs it as it would run a member's `!net` command on the
+  channel, and answers only in `console.command`.
+- **From 1.12** `text` may also be a `!net` command an officer typed (`!net news 4`, `!net qni
+  N0CALL Bob Castroville`): the channel's `!` marks it. The station runs it as if `by` had sent
+  it on the channel:
+  - it says it on the channel first, with the callsign in parentheses, as `(KJ5HST) !net news 4`
+    (the station's name goes in front of everything it sends). A text that would not fit in 160
+    bytes that way is refused, never cut, and so is one past the station's limit on the air (6
+    such messages a minute, with its panel's Say) or with its radio down: nothing goes out;
+  - it runs it as `by`'s channel command, under the channel's rules (`operators` for the
+    commands that need a member's callsign, `emergency_operators`, ARES), and answers on the
+    channel, `@KJ5HST …`. `reply` holds the same answers, one per line, and says when an answer
+    was rationed;
+  - `!net qni [CALL] …` during an open net checks CALL in (`by` if it names no callsign). Its
+    `net.message` has `kind: checkin` (`comment` when CALL is already in), `station` CALL,
+    `sender` the station's node name, the text as typed, `msg` the id of what went on the air
+    (its copies heard back are its receptions), no `hops`, and `by`. With no net open the
+    station answers on the channel that none is;
+  - no `command` event: a console command is reported as its `console.command` only. A typed
+    command and its answers are not part of a net's record, as on the channel; a check-in is.
+  - `!net activate` and `!net ncs` keep their console meaning (as `NET ACTIVATE`) and never go
+    on the air, since on the channel they carry the ARES passcode. The website never queues a
+    typed one.
 - `by` is the officer's callsign. The website has already checked who sent the command
   (a person who may edit the club's website, using a callsign on the config's
   `operators`, and for an emergency net one on `emergency_operators`; with `ares: false`
   it queues no exercise or emergency command), so the station does not check `operators`
-  again. It does check `emergency_operators` (1.1), because
+  again, except for a typed `!net` command (1.12), which is under the channel's rules. It does check `emergency_operators` (1.1), because
   its own net is the one that counts: what the website last heard may be seconds old.
   The net's `opened_by` is `by`.
 - The list holds the station's commands that have no result yet and have not expired,
@@ -332,8 +353,8 @@ station then asks only every 5 minutes.
 - The website hands a command out on every request until the station's
   `console.command` event for its `id` arrives. The station runs each `id` once and
   remembers the ids it has run.
-- The answers that a command on the channel would get go into the `console.command`
-  event's `reply` instead. Nothing is sent over the radio in answer.
+- For a button's `NET …` command the answers that a command on the channel would get go into
+  the `console.command` event's `reply` instead. Nothing is sent over the radio in answer.
 
 ### `GET /bulletin`
 
@@ -477,6 +498,18 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.12** (December 2026), all within schema 1:
+- `GET /commands` may carry a `!net` command an officer typed on the console. The station says it
+  on the channel as `(<by>) <text>`, runs it as `by`'s channel command and answers on the
+  channel; the `console.command` `reply` holds the same answers. `!net qni` checks a station in,
+  its `net.message` carrying `by` (see "`GET /commands`").
+- `net.message.by` (1.5, for a `bot` message) is also on a check-in entered from the console.
+- What the station's panel says for someone (Say) goes on the air as `(<callsign>) <text>`
+  instead of `<callsign>: <text>`, the operator's choice, so it reads the same as a console's.
+- A station before 1.12 answers a typed `!net` text from the console with its help and
+  `accepted: false`, and says nothing on the air: a site that offers typed commands before its
+  station runs 1.12 sees them refused. A site before 1.12 never sends one.
 
 **1.11** (December 2026), all within schema 1:
 - `command.reason` gains `upgrading`: a net opening (`open`, `exercise`, `emergency`, on the

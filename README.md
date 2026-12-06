@@ -59,7 +59,11 @@ reports it to the club's website as it happens.
 - **Or from the club's website:** net control gets a net console there (for people who can edit
   the website) with the same commands, except that only a coordinator opens an ARES net there. The station asks the website for them every 10 seconds and runs
   each one exactly as it would a command on the channel; a command not picked up within 2
-  minutes expires.
+  minutes expires. A `!net` command typed there (contract 1.12) runs as if the officer had sent
+  it on the channel: it goes on the air first (`MCARC NetBot: (KJ5HST) !net news 4`), the station
+  answers on the channel, and the console shows the same answer. `!net qni CALL NAME CITY` there
+  checks CALL in to the open net, entered by the officer. `!net activate` and `!net ncs` are
+  refused, since they carry the ARES passcode.
 - **It keeps going.** With the internet down it runs from its cached schedule and delivers
   everything, in order, when the connection returns. It reconnects to its node forever, and
   a restart in the middle of a net resumes it silently.
@@ -136,7 +140,7 @@ that computer unless told otherwise (below). A panel that cannot start is logged
 station runs without it.
 
 It also runs the net: open a net, extend, close, stop and status, and Say on the channel as
-the station, with the callsign of whoever typed it in front (`MCARC NetBot: KJ5HST: Club party
+the station, with the callsign of whoever typed it in front (`MCARC NetBot: (KJ5HST) Club party
 at 11`). A `!net` command typed there goes out as typed and also runs, as if its typist had sent
 it on the channel: the answer goes on the channel (`@KJ5HST …`). `!net activate` and `!net ncs`
 are refused there, since they carry the ARES passcode. Under Say, *Sending…* turns to *Sent.* once the radio has taken it, or says it was not
