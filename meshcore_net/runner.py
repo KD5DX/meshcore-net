@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .aio import wait_event
 from .bulletin import Bulletin, BulletinError
 from .engine import (Adverted, BulletinUpdate, ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log,
                      PanelAnswer, PanelCommand, PanelSay, Reply, RequestUpgrade, SelfAdvert, Send, Sent, Silence, Tick,
@@ -569,10 +570,7 @@ class Station:
             wait = await self.delivery.step()
             self._health_changed()
             if wait is None:
-                try:
-                    await asyncio.wait_for(self._wake.wait(), IDLE_DELIVERY_S)
-                except asyncio.TimeoutError:
-                    pass
+                await wait_event(self._wake, IDLE_DELIVERY_S)
             elif wait > 0:
                 await asyncio.sleep(wait)
 
@@ -603,10 +601,7 @@ class Station:
                 log.debug("heartbeat: %s", self.last_heartbeat.reason)
             self._health_changed()
             self.write_status()
-            try:
-                await asyncio.wait_for(self._beat_now.wait(), self.heartbeat_s)
-            except asyncio.TimeoutError:
-                pass
+            await wait_event(self._beat_now, self.heartbeat_s)
 
     def _slept(self, asleep_s: float, record: SleepRecord) -> None:
         """The sleep watch found the computer was asleep: say so, and tell the website now."""

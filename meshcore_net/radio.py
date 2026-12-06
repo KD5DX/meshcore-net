@@ -31,6 +31,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from .aio import wait_event
 from .checkin import message_id
 from .engine import Advert, ChannelMessage, DirectMessage, Heard, Input
 
@@ -425,11 +426,8 @@ class Radio:
         notices a link that died silently."""
         misses = 0
         while not self._lost.is_set():
-            try:
-                await asyncio.wait_for(self._lost.wait(), WATCHDOG_S)
+            if await wait_event(self._lost, WATCHDOG_S):
                 return
-            except asyncio.TimeoutError:
-                pass
             mv = await self._battery()
             if mv is None:
                 misses += 1
