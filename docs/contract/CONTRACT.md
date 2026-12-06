@@ -486,6 +486,8 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `!net upgrade` on the channel (an operator's) and the panel's `upgrade` ask the station's
   upgrader to look for a new release; each is a `command` event like any other
   (`via: "panel"` for the panel). The console does not offer it.
+- A `!net` command typed in the panel's Say box is said on the channel as typed and then run as
+  its typist's channel command: a `command` event with `via: "panel"` and the text as typed.
 - The station's own messages about an upgrade are channel messages with no event: none is sent
   during a net, since the station never upgrades during one.
 

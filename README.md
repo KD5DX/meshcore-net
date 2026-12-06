@@ -120,7 +120,7 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept. `--lan` opens it to the Wi-Fi too, with a PIN made up and printed |
 | `meshcorenet ares-passcode` | Sets the passcode the club's Emergency Coordinator activates ARES nets with, by direct message. Kept as a hash; a new one replaces it at once |
 | `meshcorenet panel-pin` | Sets the PIN that phones and computers on the home Wi-Fi sign in to the panel with. A new PIN signs every device out |
-| `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it, full screen, and puts it in the desktop's menu. `--open` opens it now; `--remove` takes it away |
+| `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it, and puts it in the desktop's menu. `--open` opens it now; `--remove` takes it away; `sudo … --policy` lets it go full screen with no touch |
 
 `mcnet` is the same command, shorter.
 
@@ -137,7 +137,9 @@ station runs without it.
 
 It also runs the net: open a net, extend, close, stop and status, and Say on the channel as
 the station, with the callsign of whoever typed it in front (`MCARC NetBot: KJ5HST: Club party
-at 11`). Under Say, *Sending…* turns to *Sent.* once the radio has taken it, or says it was not
+at 11`). A `!net` command typed there goes out as typed and also runs, as if its typist had sent
+it on the channel: the answer goes on the channel (`@KJ5HST …`). `!net activate` and `!net ncs`
+are refused there, since they carry the ARES passcode. Under Say, *Sending…* turns to *Sent.* once the radio has taken it, or says it was not
 sent. An activated ARES net is shown, with who activated it and its net control, but is
 not run from the panel. Whoever presses chooses their callsign,
 which must be on the website's net control list;
@@ -145,10 +147,15 @@ the station decides every press as it decides the website console's, runs each o
 answers on the panel, never on the air. The website sees each press as a `command` with
 `via: "panel"`, and a Say during a net as part of its record with who typed it.
 
-On the station's own screen it fills the screen (`fullscreen = false` under `[panel]` makes it
-a window), and its corner button is **Close** (×, it asks first): a touchscreen has no key to
-leave full screen. The desktop's menu opens it again (*MeshCoreNet panel*). After an upgrade the
-page reloads itself and stays full screen. The Station tab has **Upgrade now** (below).
+On the station's own screen **full screen is its resting state** (`fullscreen = false` under
+`[panel]` keeps it a window). On the Pi, Chromium in full screen takes taps on the page (the tabs,
+the buttons) but neither a dropdown's pick nor the on-screen keyboard. So touching a text box or a
+dropdown turns it into a window first, and 2 minutes after the last touch it goes full screen
+again. The corner button switches between the two. It goes full screen with no touch only where
+Chromium's policy allows the panel's address: `sudo meshcorenet --home DIR install-panel
+--policy`, once. Without it, the first touch does it. After an upgrade the page reloads itself.
+The desktop's menu opens it again if it is closed (*MeshCoreNet panel*). The Station tab has
+**Upgrade now** (below).
 
 With `listen = "lan"` it also answers phones and computers on the home Wi-Fi, at
 `http://<hostname>.local:8765/`. Each signs in once with the PIN set by
