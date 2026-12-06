@@ -97,15 +97,25 @@ def test_errors_say_why_and_never_go(tmp_path):
     (status(next={"title": "MCARC MeshCore Net", "opens_at": NOW + 29 * 60_000}),
      "MCARC MeshCore Net opens within 30 minutes"),
     (status(radio={"connected": False}), "the radio is not connected"),
-    (status(upgrade={"hold": {"id": "h", "state": "installing"}, "last": None}), "an upgrade is already under way"),
 ])
 def test_the_gate_says_why_not_now(st, why):
     assert gate(st, NOW) == why
 
 
-def test_the_gate_opens_31_minutes_before_a_net_and_after_a_cancelled_hold():
+def test_the_gate_opens_31_minutes_before_a_net():
     assert gate(status(next={"title": "x", "opens_at": NOW + 31 * 60_000}), NOW) is None
-    assert gate(status(upgrade={"hold": {"id": "h", "state": "cancelled"}, "last": None}), NOW) is None
+
+
+def test_an_upgrade_under_way_is_known_by_its_hold_file_not_by_the_stations_echo(tmp_path):
+    """Found end to end: a check run just after an upgrade read status.json before the station had
+    rewritten it, saw the lifted hold still "installing", and said an upgrade was under way."""
+    lagging = status(upgrade={"hold": {"id": "h0", "state": "installing"}, "last": None})
+    home, api = home_with(tmp_path, lagging)
+    assert check(home, NOW, api, RC1)[0] == GO  # no hold file: the echo is stale
+    write_hold(home, "h1", "v1.0.0", "v1.0.0-rc1", "installing", NOW - 60_000)
+    assert check(home, NOW, api, RC1) == (NOT_NOW, "v1.0.0 is waiting: not now, an upgrade is already under way")
+    write_hold(home, "h2", "v1.0.0", "v1.0.0-rc1", "installing", NOW - 11 * 60_000)  # ran out: a crashed run
+    assert check(home, NOW, api, RC1)[0] == GO
 
 
 def test_not_now_names_the_waiting_release(tmp_path):
