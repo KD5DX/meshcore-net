@@ -492,6 +492,25 @@ def test_a_console_command_from_the_website_opens_a_net_once_and_answers_the_web
     asyncio.run(t())
 
 
+def test_a_command_typed_on_the_console_goes_on_the_air_and_its_answer_back_to_the_website(tmp_path):
+    """Contract 1.12, end to end: the website's command, the radio, the website's result."""
+    async def t():
+        clock, site, radio = Clock(), FakeSite(), FakeRadio()
+        st = make(tmp_path, clock, site, radio)
+        site.console = [{"id": 8, "text": "!net status", "by": "KJ5HST", "created_at": int(T0 * 1000)}]
+        tasks = await st.start()
+        try:
+            await until(lambda: "console.command" in site.types() and len(radio.channel_sends) >= 2)
+            said = [text for text, _ in radio.channel_sends]
+            assert said[0] == "(KJ5HST) !net status" and said[1].startswith("@KJ5HST ")
+            done = next(e["data"] for e in site.stored.values() if e["type"] == "console.command")
+            assert (done["id"], done["reply"], done["accepted"]) == (8, said[1], True)
+            assert "command" not in site.types()
+        finally:
+            await stop(tasks)
+    asyncio.run(t())
+
+
 def test_a_website_without_the_console_is_asked_only_every_few_minutes(tmp_path):
     async def t():
         site = FakeSite()

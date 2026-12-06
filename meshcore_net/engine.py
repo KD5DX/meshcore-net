@@ -66,7 +66,7 @@ COMMANDS_KEEP = 200  # channel command ids remembered, so a command the mesh del
 PANEL_KEEP = 50  # panel requests remembered with their answers: a retried request runs once, and gets the answer
 PANEL_VERBS = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "STATUS", "UPGRADE")
 OPENING = ("OPEN", "DRILL", "EMERGENCY")
-SAYS_PER_MINUTE = 6  # the panel's Say: messages on the channel in any minute
+SAYS_PER_MINUTE = 6  # the panel's Say and commands typed on the console: messages on the channel in any minute
 # These carry the ARES passcode, so a text typed for the air that holds one never goes out.
 PASSCODE_VERBS = ("ACTIVATE", "NCS")
 NEVER_ON_AIR = ("Never on the air: an ARES activation or handover goes by direct message to the station, "
@@ -359,10 +359,10 @@ def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | N
 
 
 def said_by(call: str, text: str) -> str:
-    """What goes on the air when someone speaks through the station (the panel's Say): their
-    callsign in parentheses, then the text. The channel reads ``MCARC NetBot: (KJ5HST) Club party
-    at 11``: MeshCore puts the station's own name and a colon in front of everything it sends, so
-    the callsign cannot go inside the name."""
+    """What goes on the air when someone speaks through the station (the panel's Say, a command
+    typed on the website's console): their callsign in parentheses, then the text. The channel
+    reads ``MCARC NetBot: (KJ5HST) Club party at 11``: MeshCore puts the station's own name and
+    a colon in front of everything it sends, so the callsign cannot go inside the name."""
     return f"({call}) {text}"
 
 
@@ -930,6 +930,14 @@ class Engine:
         answer on the channel. ``via``: "panel" for one typed in the panel's Say box."""
         if not self._first_time(m):
             return []
+        return self._as_channel_command(sender, body, verb, arg, now, via=via)[0]
+
+    def _as_channel_command(self, sender: str, body: str, verb: str, arg: str | None, now: int, *,
+                            via: str | None = None, event: bool = True) -> tuple[list[Action], bool]:
+        """Run ``body`` as ``sender``'s command on the channel, under the channel's rules, answered
+        on the channel: what it does, and whether it did what was asked (the console's
+        ``accepted``). ``event``: tell the website with a ``command`` event; a command typed on
+        the console is told as its ``console.command`` instead (contract 1.12)."""
         call = operator_call(sender, self.config.operators)
         who = call or self._who(sender)
         reason = None
@@ -945,31 +953,34 @@ class Engine:
             held, logs = self._upgrade_gate(verb == "EMERGENCY", "an emergency net was opened", now)
             out += logs
             reason = UPGRADING if held else None
-        out += [Emit("command", now, {"from_call": who[:20], "text": body[:500],
-                                      "accepted": reason is None, "reason": reason} | ({"via": via} if via else {}))]
+        if event:
+            out += [Emit("command", now, {"from_call": who[:20], "text": body[:500], "accepted": reason is None,
+                                          "reason": reason} | ({"via": via} if via else {}))]
         if reason:
             out.append(Log("warning", f"refused {body!r} on the channel from {sender!r}: {reason}"))
-            return out + self._answer(sender, who, verb, REFUSED[reason], now)
+            return out + self._answer(sender, who, verb, REFUSED[reason], now), False
         if verb == "STATUS":
-            return out + self._answer(sender, who, verb, self._status(now, visible=True), now)
+            return out + self._answer(sender, who, verb, self._status(now, visible=True), now), True
         if verb in ("ROLLCALL", "ROSTER"):
             if not self.net:
-                return out + self._answer(sender, who, verb, "No net open.", now)
+                return out + self._answer(sender, who, verb, "No net open.", now), False
             calls = [c["station"] for c in self._visible(self.net["checkins"])]
             return out + self._answer(sender, who, verb, f"Roll call ({len(calls)}): {{calls}}", now,
-                                      lists={"calls": calls})
+                                      lists={"calls": calls}), True
         if verb == "NEWS":
-            return out + self._news(sender, who, arg, now)
+            news = self.bulletin.news if self.bulletin else None
+            found = bool(news) and (arg is None or (arg.isdigit() and 1 <= int(arg) <= len(news)))
+            return out + self._news(sender, who, arg, now), found
         if verb in ("EVENT", "EVENTS"):
-            return out + self._events(sender, who, verb, now)
+            return out + self._events(sender, who, verb, now), bool(self._coming(now))
         if verb not in CONTROL:  # help, or a word the station does not know
             return out + self._answer(sender, who, "HELP", self._help(call), now,
-                                      values={"bot": self.node_name, "url": self.config.live_url})
+                                      values={"bot": self.node_name, "url": self.config.live_url}), verb == "HELP"
         actions, replies, done = self._command(verb, arg, call, now)
         if any(isinstance(a, Send) for a in actions):
             replies = []  # the net's own opening or closing message is the answer
         answers = self._answer(sender, who, verb, replies[0], now, limited=not done) if replies else []
-        return out + actions + answers
+        return out + actions + answers, done
 
     # ---- the website's bulletin: news and coming events (contract 1.9) -------------------------
 
@@ -1047,6 +1058,9 @@ class Engine:
         """``!net qni`` with no net open: say so, and when the next one is."""
         if not self._first_time(m):
             return []
+        return self._no_net_to_check_in(sender, now)
+
+    def _no_net_to_check_in(self, sender: str, now: int) -> list[Action]:
         return [Log("info", f"check-in from {sender!r} with no net open")] + self._answer(
             sender, self._who(sender), "QNI", f"No net open. {self._next(now)}", now)
 
@@ -1163,17 +1177,26 @@ class Engine:
 
         With a website from contract 1.10 a coordinator (``by`` on ``ares_coordinators``, which the
         website sets from who is signed in) may also activate an ARES net here, and extend, close
-        or stop the activated net that is open."""
+        or stop the activated net that is open.
+
+        From 1.12 a text with the channel's ``!`` (``!net news 4``) is a channel command an officer
+        typed: it runs as if ``by`` had sent it on the channel (``_console_typed``). The buttons
+        send ``NET …``, without it, and answer here only, as before. ``!net activate`` and ``!net
+        ncs`` keep their meaning here (1.10, as ``NET ACTIVATE``) and never go on the air: they
+        carry the ARES passcode on the channel."""
         if cmd.id in self.s["console"]:
             return []
         self.s["console"] = (self.s["console"] + [cmd.id])[-CONSOLE_KEEP:]
         by = cmd.by.strip().upper()[:20] or "CONSOLE"
+        typed, typed_arg = parse_command(cmd.text, bang=True)
         verb, arg = parse_command(cmd.text)
         refusal = self._ares_refusal(verb)
         # A coordinator runs an activated net from here as by direct message, so neither the
         # net-control-by-dm rule nor the emergency list (not theirs to pass) applies to them.
         coordinator_runs = refusal == BY_DM and self._is_coordinator(by)
-        if verb is None:
+        if typed is not None and typed not in PASSCODE_VERBS:
+            actions, replies, done = self._console_typed(cmd.text, by, typed, typed_arg, now)
+        elif verb is None:
             actions, replies, done = [], [f"Not a command: {cmd.text[:60]!r}. {self._commands_help()}"], False
         elif verb == "ACTIVATE" and self.config.ares_coordinators is not None:
             actions, reply, done = self._console_activate(cmd.text, by, now)
@@ -1208,6 +1231,70 @@ class Engine:
             return [], f"{by} is not an Emergency coordinator, so cannot activate an ARES net.", False
         words = (text or "").strip().strip(QUOTES).split()[2:]
         return self._activate(by, None, words, now, CONSOLE_ACTIVATE_USAGE)
+
+    def _console_typed(self, text: str, by: str, verb: str, arg: str | None,
+                       now: int) -> tuple[list[Action], list[str], bool]:
+        """A ``!net`` command an officer typed on the website's console (contract 1.12), run as if
+        ``by`` had sent it on the channel (the operator, 2026-12-05: "execute as if run from
+        anywhere else"). It goes on the air first with their callsign, ``(KJ5HST) !net news 4``,
+        then runs as theirs under the channel's rules, and the station answers on the channel.
+        The same answers, one per line, are the console's reply. ``!net qni CALL …`` checks CALL
+        in to the open net, entered by ``by``. Like everything said through the station it is
+        refused, never cut, when it would not fit."""
+        typed = text.strip()
+        said = said_by(by, typed)
+        refusal = self._say_refusal(typed, said, now)
+        if refusal is not None:
+            return [Log("info", f"console command from {by} not said: {refusal}")], [refusal], False
+        self.s["says"].append(now)
+        ts = now // 1000
+        mid = message_id(ts, f"{self.node_name}: {said}")  # the id its copies are heard back under
+        out: list[Action] = [Send(said, ts)]
+        if verb == "QNI" and self.net:
+            more, replies, done = self._console_checkin(mid, typed, by, now)
+            return out + more, replies, done
+        if self.net:
+            self.net["unpublished"].append(mid)  # a command is not part of the net's record
+        if verb == "QNI":
+            more, done = self._no_net_to_check_in(by, now), False
+        else:
+            more, done = self._as_channel_command(by, typed, verb, arg, now, event=False)
+        return out + more, self._said(more), done
+
+    @staticmethod
+    def _said(actions: list[Action]) -> list[str]:
+        """What these actions say on the channel, and why an answer they owed was not said."""
+        lines = []
+        for a in actions:
+            if isinstance(a, Send):
+                lines.append(a.text)
+            elif isinstance(a, Log) and a.message.startswith("not answered on the channel"):
+                lines.append(a.message[0].upper() + a.message[1:])
+        return lines
+
+    def _console_checkin(self, mid: str, typed: str, by: str, now: int) -> tuple[list[Action], list[str], bool]:
+        """``!net qni CALL NAME CITY`` typed on the console while a net is open: CALL is checked in,
+        entered by ``by``, under the message that went on the air (its copies heard back are its
+        receptions). With no callsign in it, ``by`` checks in. A station already in has made a
+        comment, as on the channel."""
+        net = self.net
+        net["seen"].append(mid)
+        station = identify(typed, by)
+        loc = location(typed, None)
+        if loc:
+            net["locs"][mid] = [loc["lat"], loc["lon"]]
+        if station in {c["station"] for c in net["checkins"]}:
+            kind, replies, done = "comment", [f"{station} is already checked in."], False
+            if not self.config.publish_messages and net["kind"] not in self.config.publish_all:
+                net["unpublished"].append(mid)
+                return [], replies, done
+        else:
+            net["checkins"].append({"station": station, "sender": self.node_name, "at": now, "msg": mid})
+            kind, replies, done = "checkin", [f"Checked in: {station}, entered by {by}."], True
+        return [Emit("net.message", now, {"net": net["id"], "msg": mid, "sender": self.node_name,
+                                          "text": typed[:500], "kind": kind, "station": station[:40],
+                                          "grid": find_grid(typed), "loc": loc, "hops": None, "snr": None,
+                                          "by": by})], replies, done
 
     # ---- upgrades (upgrade.py) ---------------------------------------------------------------
 
@@ -1357,8 +1444,9 @@ class Engine:
             self._panel_answer(cmd.req_id, reply, done)]
 
     def _say_refusal(self, typed: str, said: str, now: int) -> str | None:
-        """Why a text someone typed for the air (the panel's Say) may not go out as ``said``, or
-        None: at most SAYS_PER_MINUTE go out in any minute."""
+        """Why a text someone typed for the air (the panel's Say, a command typed on the website's
+        console) may not go out as ``said``, or None. They share one limit on the air: at most
+        SAYS_PER_MINUTE in any minute."""
         self.s["says"] = [t for t in self.s["says"] if now - t < MINUTE]
         size = channel_bytes(self.node_name, said)
         if not typed:
