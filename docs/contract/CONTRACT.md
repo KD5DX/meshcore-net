@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.10
+# MeshCoreNet station API: contract v1.11
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -236,7 +236,7 @@ At most **100 events** and **256 KB**. Each event is
 | `net.reception` | `net`, `msg`, `observer` (the sender), `hash_size` 1–3, `path` (≤ 64 hop hashes, each `hash_size` bytes of hex; `[]` when heard direct), `via?` (≤ 64 `{hash, name?, lat?, lon?, ambiguous?}`), `snr?`, `rssi?` |
 | `net.closed` | `net` (own), `status` (`closed`/`closed_early`/`stopped`/`missed`/`skipped`), `closed_at`, `checkins` ≥ 0; and, for a net that never sent `net.opened` (missed, skipped), `kind?`, `net_slug?`, `date?`, `title?`, `channel?`, `opens_at?`, `closes_at?` |
 | `node.seen` | Repeaters and room servers only: `key` (the 6-byte key prefix, 12 hex), `name?`, `type` (`repeater`/`room`), `lat?`, `lon?`, `advert_at?` |
-| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex: before 1.3, when commands came by direct message, the sender's key; from 1.8, for a direct message, the sender's node, 12 hex), `text` ≤ 500 (a passcode in it is masked: `••••`), `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`, from 1.6 `ares-off`, from 1.8 `activation-only`, `net-control-by-dm`, and for a direct message `stale`, `usage`, `no-passcode`, `locked-out`, `wrong-passcode`, `no-advert`, `not-a-coordinator`, `not-net-control`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; 1.8: `dm` for a direct message; with either, `accepted` means it did what was asked, as in `console.command`) |
+| `command` | A `!net` command heard on the net channel: `from_call` ≤ 20 (the callsign in the sender's node name, else the node name), `key_fp?` (hex: before 1.3, when commands came by direct message, the sender's key; from 1.8, for a direct message, the sender's node, 12 hex), `text` ≤ 500 (a passcode in it is masked: `••••`), `accepted` (bool), `reason?` ≤ 200 (`not-an-operator`, from 1.1 `not-emergency-control`, from 1.6 `ares-off`, from 1.8 `activation-only`, `net-control-by-dm`, and for a direct message `stale`, `usage`, `no-passcode`, `locked-out`, `wrong-passcode`, `no-advert`, `not-a-coordinator`, `not-net-control`; from 1.11 `upgrading`; before 1.3 also `unknown-node`/`key-mismatch`), `via?` (1.5: `panel` for a command pressed on the station's own panel; 1.8: `dm` for a direct message; with either, `accepted` means it did what was asked, as in `console.command`) |
 | `net.control` | 1.7: who runs an ARES net from now on. `net` (own; an EmCom exercise or an emergency net), `ncs` (callsign) ≤ 20, `ncs_node?` (12 hex), `by` (callsign) ≤ 20, `by_node?` (12 hex), `why` (`pinned`/`handoff`) |
 | `operator.pinned` | Before 1.3 only (a station from 1.3 never sends it; a site still accepts it): `call`, `key_fp` (hex) |
 | `console.command` | The result of a website console command: `id` (the command's id from `GET /commands`, integer ≥ 1), `by` (callsign) ≤ 20, `text` ≤ 500, `reply` ≤ 1000 (the station's answers, one per line; may be empty), `accepted?` (1.1, bool: true when the station did what was asked; false when it refused, for the emergency list, ARES nets turned off (1.6), a net already open or no net open, and `reply` says why) |
@@ -477,6 +477,17 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.11** (December 2026), all within schema 1:
+- `command.reason` gains `upgrading`: a net opening (`open`, `exercise`, `emergency`, on the
+  channel, the console or the panel) refused while the station upgrades itself. During the
+  60-second countdown an ARES activation, an emergency net or a scheduled net coming due
+  cancels the upgrade instead. A site from before 1.11 stores the reason as any other.
+- `!net upgrade` on the channel (an operator's) and the panel's `upgrade` ask the station's
+  upgrader to look for a new release; each is a `command` event like any other
+  (`via: "panel"` for the panel). The console does not offer it.
+- The station's own messages about an upgrade are channel messages with no event: none is sent
+  during a net, since the station never upgrades during one.
 
 **1.10** (December 2026), all within schema 1:
 - `GET /commands` may carry `NET ACTIVATE …` from a coordinator, and `NET EXTEND`, `NET CLOSE`

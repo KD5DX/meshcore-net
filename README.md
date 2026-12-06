@@ -114,12 +114,13 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet status` | What the station is doing, the next net, the last events |
 | `meshcorenet listen` | Receive only: prints what the node hears, with paths. Never transmits |
 | `meshcorenet install-service` | Runs the station at boot (Linux, systemd) |
-| `meshcorenet update` | Upgrades MeshCoreNet from where it came from (GitHub, or its git checkout) and restarts the service |
+| `meshcorenet update` | With the upgrader installed, asks it to upgrade now (under the club's rule, below). Without it, upgrades MeshCoreNet from where it came from (GitHub, or its git checkout) and restarts the service |
+| `meshcorenet install-upgrader` | Upgrades the station to each new release by itself, under the club's rule (Linux, systemd; below). `--print` shows what it writes, `--remove` takes it away |
 | `meshcorenet simulate` | Runs a net with no radio and no website, and prints what would happen |
 | `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept. `--lan` opens it to the Wi-Fi too, with a PIN made up and printed |
 | `meshcorenet ares-passcode` | Sets the passcode the club's Emergency Coordinator activates ARES nets with, by direct message. Kept as a hash; a new one replaces it at once |
 | `meshcorenet panel-pin` | Sets the PIN that phones and computers on the home Wi-Fi sign in to the panel with. A new PIN signs every device out |
-| `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it. `--remove` takes it away |
+| `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it, full screen, and puts it in the desktop's menu. `--open` opens it now; `--remove` takes it away |
 
 `mcnet` is the same command, shorter.
 
@@ -144,12 +145,47 @@ the station decides every press as it decides the website console's, runs each o
 answers on the panel, never on the air. The website sees each press as a `command` with
 `via: "panel"`, and a Say during a net as part of its record with who typed it.
 
+On the station's own screen it fills the screen (`fullscreen = false` under `[panel]` makes it
+a window), and its corner button is **Close** (×, it asks first): a touchscreen has no key to
+leave full screen. The desktop's menu opens it again (*MeshCoreNet panel*). After an upgrade the
+page reloads itself and stays full screen. The Station tab has **Upgrade now** (below).
+
 With `listen = "lan"` it also answers phones and computers on the home Wi-Fi, at
 `http://<hostname>.local:8765/`. Each signs in once with the PIN set by
 `meshcorenet panel-pin` and stays signed in for 90 days; five wrong PINs lock a device out for
 five minutes. The station's own screen never asks for the PIN. Until a PIN is set, other
 devices are shown only how to set one. Don't forward the port: the panel is for the home
 network.
+
+## Upgrades
+
+`sudo meshcorenet --home ~/.config/meshcorenet install-upgrader --user <the station's account>`
+makes the station upgrade itself to each new release, under the club's rule (MCARC's operator,
+2026-12-05):
+
+1. **Never during a net**, nor within 30 minutes of a scheduled one, nor with the station down
+   or its radio off. It tries again at the next check.
+2. **60 seconds' notice on the channel:** *"Will upgrade to v1.0.1 in 60 seconds and be back in
+   about 2 minutes. Nets cannot open until then."* Until the upgrade is done, no net opens.
+   An ARES activation, an emergency net, or a scheduled net coming due **cancels the upgrade**
+   and opens: an emergency beats an upgrade.
+3. **The install and the restart.** Within 3 minutes the new version must be running with its
+   radio connected. If not, it **goes back** to the release it had.
+4. **The result, on the channel:** *"Upgraded to v1.0.1 and ready for action."*, or *"Upgrade
+   to v1.0.1 failed. Back on v1.0.0 and ready for action."* A release that failed is not tried
+   again until a newer one is published.
+
+It looks every 15 minutes (a systemd timer), and at once when an operator sends `!net upgrade`
+on the channel or presses **Upgrade now** on the panel (a path unit). `meshcorenet update` asks
+it too. Only the release GitHub marks *latest* is installed; a pre-release never is.
+`meshcorenet status` says how upgrades happen and the last one; the log is
+`journalctl -u meshcorenet-upgrade`. `install-upgrader --remove` turns it off.
+
+**Publishing a release** (this repository): a PR sets the version in both `pyproject.toml` and
+`meshcore_net/__init__.py` (a test keeps them equal; `1.0.1`, or `1.1.0rc1` for a release
+candidate), then tag the merged commit `v1.0.1` (or `v1.1.0-rc1`) and publish a GitHub release
+for it. A release candidate is published as a pre-release, so stations ignore it; install one by
+hand with `uv tool install --force git+https://github.com/KD5DX/meshcore-net@v1.1.0-rc1`.
 
 ## How it is built
 
