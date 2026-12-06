@@ -2,12 +2,17 @@
 
 The panel's page asks once a second (``GET /api/state``). Almost everything comes from
 objects the station already holds in memory: the engine's open net, the radio's status, the
-website's last answers. The station does not keep three things, so the panel keeps them here,
-in memory only. A restart clears them, and none of it is ever stored or published:
+website's last answers. The station does not keep three things, so the panel keeps them here.
+None of it is ever published:
 
 - **the channel feed:** the last 200 messages on the net channel, heard or sent, each once
   (the mesh can deliver one message twice, and the engine drops repeats only during a net),
-  with what became of each one the station sent;
+  with what became of each one the station sent. **It outlives a restart** (the operator,
+  2026-12-05: "restore the old messages to the screen ... When the app restarts, show the
+  messages again"): it is saved in the station's own database (``meta`` ``panel_feed``) each
+  time it changes, so an upgrade, a reboot or a power cut loses none of it, and read back when
+  the station starts. It stays on this computer; the website never sees it. A message still
+  waiting to be sent when the station stopped was never sent, and comes back as "dropped";
 - **the details of the open net, or of the last one:** each check-in's hops and SNR and the
   path of each copy heard, taken from the events the engine emits. When the station starts
   they are read once from the outbox, which keeps delivered events 30 days, so a station
@@ -27,6 +32,8 @@ keep showing the old state.
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import secrets
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
@@ -42,7 +49,10 @@ from .schedule import next_occurrence
 if TYPE_CHECKING:  # pragma: no cover
     from .runner import Station
 
+log = logging.getLogger("meshcorenet")
+
 FEED_MAX = 200
+FEED_KEY = "panel_feed"  # where the feed is saved (the store's meta table)
 PENDING_MAX = 500  # sends waiting for their outcome; every path reports one, so this is only a bound
 COUNTS_EVERY_MS = 5000
 HEARD_KEEP_MS = 60 * 60 * 1000  # the map's paths between nets: the last hour
@@ -115,7 +125,9 @@ class PanelState:
     # ---- what the station tells the panel ----------------------------------------------------
 
     def attach(self) -> None:
-        """The engine exists: read the open net's events, or the last net's, from the outbox."""
+        """The engine exists: read the channel feed saved before the station last stopped, and the
+        open net's events, or the last net's, from the outbox."""
+        self._restore_feed()
         engine = self.station.engine
         open_id = engine.net["id"] if engine is not None and engine.net else None
         events = self.station.store.net_events(open_id)
@@ -126,6 +138,12 @@ class PanelState:
     def observe(self, inp: Any, actions: list, at: int) -> None:
         """One input the station has handled, and the actions it took (already handed to the
         transmitter: the panel only ever looks)."""
+        before = self._serial
+        self._observe(inp, actions, at)
+        if self._serial != before:
+            self._save_feed()
+
+    def _observe(self, inp: Any, actions: list, at: int) -> None:
         if isinstance(inp, ChannelMessage):
             self._heard(inp, at)
         elif isinstance(inp, Heard):
@@ -141,6 +159,7 @@ class PanelState:
         line = self._pending.pop(id(action), None)
         if line is not None:
             line["status"] = result
+            self._save_feed()
 
     def _heard(self, m: ChannelMessage, at: int) -> None:
         mid = message_id(m.sender_ts, m.text)
@@ -196,6 +215,29 @@ class PanelState:
             line = self._feed.get(e.data.get("msg"))
             if line is not None:
                 line["kind"] = e.data.get("kind")
+
+    def _save_feed(self) -> None:
+        """The feed, into the station's database: on this computer only, never published."""
+        self.station.store.put(FEED_KEY, json.dumps([[k, line] for k, line in self._feed.items()],
+                                                    separators=(",", ":"), ensure_ascii=False))
+
+    def _restore_feed(self) -> None:
+        """The feed as it was saved. A send still waiting when the station stopped was never sent:
+        it comes back as "dropped". Anything unreadable is let go: the feed starts empty."""
+        raw = self.station.store.get(FEED_KEY)
+        if not raw:
+            return
+        try:
+            saved = [(str(k), dict(line)) for k, line in json.loads(raw)
+                     if isinstance(line, dict) and isinstance(line.get("id"), int)]
+        except (ValueError, TypeError):
+            log.warning("the panel's saved channel feed could not be read; it starts empty")
+            return
+        for key, line in saved[-FEED_MAX:]:
+            if line.get("status") == "queued":
+                line["status"] = "dropped"
+            self._feed[key] = line
+            self._serial = max(self._serial, line["id"])
 
     def _add(self, key: str | None, line: dict) -> None:
         self._serial += 1

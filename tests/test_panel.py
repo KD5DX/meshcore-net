@@ -1069,3 +1069,98 @@ def test_upgrade_now_from_the_panel_asks_the_upgrader_and_the_state_shows_upgrad
         assert json.loads(body)["upgrade"] == {"hold": None, "last": None}
         await finish(st, tasks)
     asyncio.run(t())
+
+
+# ---- the feed outlives a restart (the operator, 2026-12-05) ------------------------------------
+
+def test_the_channel_feed_is_shown_again_after_the_station_restarts(tmp_path):
+    """"restore the old messages to the screen before closing the app. When the app restarts,
+    show the messages again." The feed is saved as it changes, so a stop of any kind loses none."""
+    async def t():
+        site, radio = FakeSite(), FakeRadio()
+        st = make(tmp_path, Clock(), site, radio)
+        with_panel(st)
+        tasks = await st.start()
+        try:
+            await until(lambda: radio.status.connected)
+            st.put(ChannelMessage("AI5KC James: anyone on?", int(T0), 2, 9.0))
+            st.put(ChannelMessage("N5VYS Aaron: here, Lytle", int(T0) + 5, 1, 11.5))
+            await until(lambda: len(feed(st.panel.state)) == 2)
+            _, _, raw = await get(st.panel.port, "/api/state")
+            before = json.loads(raw)["feed"]
+        finally:
+            await finish(st, tasks)
+        st.store.close()
+        again = make(tmp_path, Clock(), site, FakeRadio())  # the station starts again: same folder
+        with_panel(again)
+        tasks = await again.start()
+        try:
+            _, _, raw = await get(again.panel.port, "/api/state")
+            after = json.loads(raw)["feed"]
+            assert [(line["sender"], line["text"]) for line in after] == [
+                ("AI5KC James", "anyone on?"), ("N5VYS Aaron", "here, Lytle")]
+            assert after == before
+            again.put(ChannelMessage("AI5KC James: anyone on?", int(T0), 2, 9.0))  # the mesh delivers it again
+            again.put(ChannelMessage("KJ5HST Terrell: back after the restart", int(T0) + 60, 0, 14.0))
+            await until(lambda: len(feed(again.panel.state)) == 3)
+            lines = feed(again.panel.state)
+            assert [line["text"] for line in lines] == ["anyone on?", "here, Lytle", "back after the restart"]
+            assert len({line["id"] for line in lines}) == 3  # numbering goes on from the saved lines
+        finally:
+            await finish(again, tasks)
+    asyncio.run(t())
+
+
+def test_a_send_waiting_when_the_station_stopped_comes_back_dropped(tmp_path):
+    st = make(tmp_path, Clock())
+    state = PanelState(st)
+    state._add("m1", {"at": 1, "dir": "out", "sender": "KD5DX NetBot", "text": "never went", "kind": None,
+                      "status": "queued"})
+    state._add("m2", {"at": 2, "dir": "out", "sender": "KD5DX NetBot", "text": "went", "kind": None,
+                      "status": "sent"})
+    state._save_feed()
+    restored = PanelState(st)
+    restored._restore_feed()
+    assert [(line["text"], line["status"]) for line in feed(restored)] == [("never went", "dropped"),
+                                                                            ("went", "sent")]
+
+
+def test_an_unreadable_saved_feed_starts_empty_and_says_so(tmp_path, caplog):
+    from meshcore_net.panelstate import FEED_KEY
+    st = make(tmp_path, Clock())
+    for bad in ("not json", "[1, 2]", '{"a": 1}'):
+        st.store.put(FEED_KEY, bad)
+        state = PanelState(st)
+        with caplog.at_level(logging.WARNING, logger="meshcorenet"):
+            state._restore_feed()
+        assert feed(state) == [], bad
+    assert "could not be read" in caplog.text
+
+
+def test_the_saved_feed_keeps_the_last_200(tmp_path):
+    from meshcore_net.panelstate import FEED_KEY
+    st = make(tmp_path, Clock())
+    state = PanelState(st)
+    for i in range(FEED_MAX + 30):
+        state._add(f"k{i}", {"at": i, "dir": "in", "sender": "x", "text": str(i), "hops": 1, "snr": 1.0, "kind": None})
+    state._save_feed()
+    assert len(json.loads(st.store.get(FEED_KEY))) == FEED_MAX
+    restored = PanelState(st)
+    restored._restore_feed()
+    assert [line["text"] for line in feed(restored)][0] == "30" and len(feed(restored)) == FEED_MAX
+
+
+def test_what_became_of_a_send_is_saved_at_once(tmp_path):
+    """A Say the radio took just before the station stopped comes back "sent", not "dropped"."""
+    from types import SimpleNamespace
+    st = make(tmp_path, Clock())
+    st.engine = SimpleNamespace(node_name="KD5DX NetBot")
+    state = PanelState(st)
+    send = Send("KJ5HST: club party at 11", int(T0))
+    state._sending(send, int(T0) * 1000)
+    state._save_feed()
+    state.outcome(send, "sent")  # and then the station stops, with nothing else said
+    restored = PanelState(st)
+    restored._restore_feed()
+    assert [(line["text"], line["status"]) for line in restored._feed.values()] == [
+        ("KJ5HST: club party at 11", "sent")]
