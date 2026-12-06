@@ -660,6 +660,15 @@
     alert();
   }
 
+  /** Whether the station now runs another version than the one this page came from. */
+  let pageVersion = null;
+  function newVersion(s) {
+    const v = s && s.station ? `${s.station.version} ${s.station.commit || ""}` : null;
+    if (!v) return false;
+    if (pageVersion === null) pageVersion = v;
+    return v !== pageVersion;
+  }
+
   async function poll() {
     try {
       const r = await fetch("/api/state", {
@@ -671,6 +680,10 @@
       if (r.status === 200) {
         etag = r.headers.get("ETag");
         state = await r.json();
+        if (newVersion(state)) {
+          location.reload(); // an upgrade: load its panel (on the station's screen, it stays full screen)
+          return;
+        }
         answeredAt = Date.now();
         lastError = "";
         render();
@@ -723,8 +736,19 @@
   try { saved = localStorage.getItem("panel-tab"); } catch (e) { /* private mode */ }
   show(TABS.includes(saved) ? saved : "net");
 
+  // On the station's own screen (the launcher opens it as /?screen=1, full screen: panelscreen.py)
+  // a touchscreen has no key to leave full screen, so the corner button closes the panel instead;
+  // the desktop's menu opens it again. Elsewhere (a phone, a computer) it toggles full screen.
+  const onStationScreen = new URLSearchParams(location.search).get("screen") === "1";
   const full = $("full");
-  if (document.fullscreenEnabled) {
+  if (onStationScreen) {
+    const close = $("close");
+    close.hidden = false;
+    close.addEventListener("click", async () => {
+      if (await confirmed("Close the panel? To open it again: the desktop's menu, then MeshCoreNet panel. " +
+          "The station runs on either way.", "Close the panel")) window.close();
+    });
+  } else if (document.fullscreenEnabled) {
     full.hidden = false;
     full.addEventListener("click", () => {
       if (document.fullscreenElement) document.exitFullscreen();
