@@ -1,0 +1,6 @@
+# Every change to this repository needs a pull request approved by a club
+# admin. Pushes to main are refused; the ruleset "main: pull requests only,
+# approved by an admin" requires a code owner's approval, and these are the
+# code owners. A release is a tag, and only admins may create one: the
+# station installs each new release by itself.
+* @KJ5HST @Oneweathers
