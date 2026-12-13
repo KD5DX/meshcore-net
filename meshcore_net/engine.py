@@ -385,10 +385,13 @@ def _minutes(arg: str | None, default: int | None) -> int | None:
 
 class Engine:
     def __init__(self, station: str, config: NetConfig, *, now: int, node_name: str | None = None,
-                 state: dict | None = None):
+                 here: tuple[float, float] | None = None, state: dict | None = None):
         self.station = station
         self.config = config
         self.node_name = node_name or config.node_name
+        # Where the station's own radio is, from the node's settings (the runner says, and keeps it
+        # across restarts). The hops of a sender with no position are measured back from here.
+        self.here = here
         self.health = Health()
         self.bulletin: Bulletin | None = None  # not part of the state: the runner keeps it in the store
         self.hold: Hold | None = None  # the upgrader's files: read again by the runner after a restart
@@ -714,7 +717,7 @@ class Engine:
             return []
         net["heard"].append(key)
         start = net["locs"].get(h.msg)
-        via = resolve(path, self._nodes(), tuple(start) if start else None)
+        via = resolve(path, self._nodes(), tuple(start) if start else None, self.here)
         return [Emit("net.reception", now, {"net": net["id"], "msg": h.msg, "observer": self.station,
                                             "hash_size": h.hash_size, "path": path,
                                             "via": via, "snr": h.snr, "rssi": h.rssi})]
