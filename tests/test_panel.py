@@ -829,6 +829,22 @@ def test_the_page_writes_times_the_clubs_way_whatever_the_browsers_language():
     assert "DateTimeFormat(undefined" not in script and script.count("DateTimeFormat(LOCALE") == 2
 
 
+def test_each_line_on_the_channel_shows_its_day_as_well_as_its_time():
+    # The feed keeps the last 200 messages through restarts, so it can reach back days: a time
+    # alone does not say which day a message was heard.
+    script = (STATIC / "panel.js").read_text()
+    feed_line = script[script.index("function feedLine("):script.index("// ---- the station")]
+    assert "lineWhen(line.at)" in feed_line
+    when = script[script.index("function lineWhen("):script.index("function feedLine(")]
+    assert 'el("span", "line-clock", time(at)), " ", el("span", "line-day", day(at))' in when
+    assert "dateTime = new Date(at).toISOString()" in when
+    # Under the time on the Pi's screen; the column holds the widest day ("Wed, May 13", 84 px there).
+    css = (STATIC / "panel.css").read_text()
+    assert "\n.line-clock, .line-day { display: block; white-space: nowrap; }\n" in css
+    assert "\n.line-day { font-size: var(--text-s); }\n" in css
+    assert "grid-template-columns: 5.5rem minmax(0, 1fr);" in css[css.index("\n.line {"):]
+
+
 def test_panel_demo_on_the_wifi_makes_up_a_pin_and_says_how_to_change_it(capsys):
     seen: dict = {}
 

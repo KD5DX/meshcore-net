@@ -291,6 +291,15 @@
     for (let i = lines.length - 1; i >= 0; i--) feed.append(feedLine(lines[i]));
   }
 
+  /** When a line was heard or sent: the time, and under it the day. The feed keeps the last 200
+      messages through restarts, so it can reach back days, and a time alone would not say which. */
+  function lineWhen(at) {
+    const when = el("time", "line-time");
+    when.dateTime = new Date(at).toISOString();
+    when.append(el("span", "line-clock", time(at)), " ", el("span", "line-day", day(at)));
+    return when;
+  }
+
   function feedLine(line) {
     const kind = line.dir === "in" ? (line.kind ? ` line-${line.kind}` : "") : ` line-${line.dir}`;
     const li = el("li", `line${kind}`);
@@ -312,7 +321,7 @@
       meta.push("direct message");
     }
     if (meta.length) body.append(el("span", "line-meta", meta.join(", ")));
-    li.append(el("time", "line-time", time(line.at)), body);
+    li.append(lineWhen(line.at), body);
     return li;
   }
 

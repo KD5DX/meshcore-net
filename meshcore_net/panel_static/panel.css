@@ -226,7 +226,7 @@ main { overflow-y: auto; overscroll-behavior: contain; }
 .feed { display: grid; }
 .line {
   display: grid;
-  grid-template-columns: 4.75rem minmax(0, 1fr);
+  grid-template-columns: 5.5rem minmax(0, 1fr); /* the widest day, "Wed, May 13", is 84 px on the Pi */
   column-gap: 0.75rem;
   padding: 0.4375rem 0 0.4375rem 0.625rem;
   border-top: 1px solid var(--rule);
@@ -234,6 +234,8 @@ main { overflow-y: auto; overscroll-behavior: contain; }
 }
 .line:first-child { border-top: 0; }
 .line-time { color: var(--muted); font-size: var(--text-m); padding-top: 0.0625rem; }
+.line-clock, .line-day { display: block; white-space: nowrap; }
+.line-day { font-size: var(--text-s); }
 .line-body { min-width: 0; }
 .line-from { font-weight: 700; margin-right: 0.5rem; }
 .line-text { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -313,6 +315,8 @@ main { overflow-y: auto; overscroll-behavior: contain; }
   .when { grid-column: 2; text-align: left; }
   .route { grid-column: 1 / -1; }
   .line { grid-template-columns: minmax(0, 1fr); }
+  .line-clock, .line-day { display: inline; }
+  .line-day { margin-left: 0.25rem; }
 }
 
 /* ---- signing in (devices other than the station's own computer) ------------------------- */
