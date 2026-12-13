@@ -58,6 +58,7 @@ from typing import Any
 from . import __version__
 from .aio import wait_event
 from .bulletin import Bulletin, BulletinError
+from .checkin import has_position
 from .engine import (Adverted, BulletinUpdate, ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log,
                      PanelAnswer, PanelCommand, PanelSay, Reply, RequestUpgrade, SelfAdvert, Send, Sent, Silence, Tick,
                      UpgradeFiles)
@@ -109,6 +110,23 @@ class NodeName:
 
     def __init__(self, name: str):
         self.name = name
+
+
+class NodePosition:
+    """Where the node is, from its own settings (an internal input): paths are measured back from
+    here when the sender gave no position."""
+
+    def __init__(self, position: tuple[float, float]):
+        self.position = position
+
+
+def stored_position(raw: str | None) -> tuple[float, float] | None:
+    """The node's position as the store keeps it (``"lat,lon"``), or None."""
+    try:
+        lat, lon = (float(v) for v in (raw or "").split(","))
+    except ValueError:
+        return None
+    return (lat, lon) if has_position(lat, lon) else None
 
 
 def system_clock_synced() -> bool:
@@ -299,12 +317,14 @@ class Station:
     def now_ms(self) -> int:
         return int(self.clock() * 1000)
 
-    def put(self, inp: Input | NodeName) -> None:
+    def put(self, inp: Input | NodeName | NodePosition) -> None:
         self.queue.put_nowait((self.now_ms(), inp))
 
     def _radio_changed(self, status: RadioStatus) -> None:
         if status.node_name and (self.engine is None or status.node_name != self.engine.node_name):
             self.put(NodeName(status.node_name))
+        if status.position and (self.engine is None or tuple(status.position) != self.engine.here):
+            self.put(NodePosition(tuple(status.position)))
         self._health_changed()
         self.write_status()
 
@@ -326,11 +346,15 @@ class Station:
             self._health = h
             self.put(h)
 
-    def handle(self, inp: Input | NodeName, at: int) -> None:
+    def handle(self, inp: Input | NodeName | NodePosition, at: int) -> None:
         """One input: ask the engine, commit, then act."""
         if isinstance(inp, NodeName):
             self.engine.node_name = inp.name
             self.store.put("node_name", inp.name)
+            return
+        if isinstance(inp, NodePosition):
+            self.engine.here = inp.position
+            self.store.put("node_position", f"{inp.position[0]},{inp.position[1]}")
             return
         actions = self.engine.handle(inp, at)
         events = [Event(a.type, a.at, a.data) for a in actions if isinstance(a, Emit)]
@@ -675,7 +699,8 @@ class Station:
         await self._start_panel()  # first: it shows the station waiting for the website's settings
         cfg = await self._first_config()
         self.engine = Engine(self.cfg.station, cfg, now=self.now_ms(), state=self.store.load_state(),
-                             node_name=self.store.get("node_name") or None)
+                             node_name=self.store.get("node_name") or None,
+                             here=stored_position(self.store.get("node_position")))
         self._panel_hook("attach", lambda panel: panel.attach())  # before the first input: it misses nothing
         self.radio.use_channel(cfg.channel)
         # Before the first tick: a station started under an upgrade's hold must not open the net that

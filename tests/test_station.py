@@ -105,9 +105,11 @@ class FakeSite:
 
 
 class FakeRadio:
-    def __init__(self, name: str = BOT, slot: int | None = 1, problem: str | None = None):
+    def __init__(self, name: str = BOT, slot: int | None = 1, problem: str | None = None,
+                 position: tuple[float, float] | None = None):
         self.status = RadioStatus(transport="ble")
         self.name = name
+        self.position = position
         self.slot, self.problem = slot, problem
         self.channel = None
         self.channel_sends: list[tuple[str, int]] = []
@@ -123,7 +125,7 @@ class FakeRadio:
 
     async def run(self):
         self.status.connected, self.status.node_name, self.status.channel_slot = True, self.name, self.slot
-        self.status.problem = self.problem
+        self.status.problem, self.status.position = self.problem, self.position
         self.on_change(self.status)
         await asyncio.Event().wait()
 
@@ -308,6 +310,20 @@ def test_the_nodes_real_name_reaches_the_engine_and_is_remembered(tmp_path):
         tasks = await st.start()
         await until(lambda: st.engine.node_name == "KJ5HST T1000")
         assert st.store.get("node_name") == "KJ5HST T1000"
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_where_the_radio_is_reaches_the_engine_and_is_remembered(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock(), radio=FakeRadio(position=(29.57, -98.88)))
+        tasks = await st.start()
+        await until(lambda: st.engine.here == (29.57, -98.88))
+        await stop(tasks)
+        # Started again, it knows before its radio says: a check-in heard first is still measured from here.
+        again = make(tmp_path, Clock(), radio=FakeRadio(), store=st.store)
+        tasks = await again.start()
+        assert again.engine.here == (29.57, -98.88)
         await stop(tasks)
     asyncio.run(t())
 

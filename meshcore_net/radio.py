@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .aio import wait_event
-from .checkin import message_id
+from .checkin import has_position, message_id
 from .engine import Advert, ChannelMessage, DirectMessage, Heard, Input
 
 log = logging.getLogger("meshcorenet.radio")
@@ -175,7 +175,16 @@ class RadioStatus:
     # Whether the node's own advert carries its position (its location setting, adv_loc_policy):
     # True, anyone on the mesh can place the station on a map; None, the node did not say.
     advert_position: bool | None = None
+    # Where the node is, from its own settings (whether or not its advert shares it): a path from a
+    # sender with no position is measured back from here (paths.resolve). None when it has none.
+    position: tuple[float, float] | None = None
     changes: int = field(default=0, repr=False)
+
+
+def own_position(self_info: dict) -> tuple[float, float] | None:
+    """Where the node says it is (its SELF_INFO), or None: MeshCore writes "no position" as 0, 0."""
+    lat, lon = self_info.get("adv_lat"), self_info.get("adv_lon")
+    return (lat, lon) if has_position(lat, lon) else None
 
 
 def scope_problem(scope: str | None) -> str | None:
@@ -362,7 +371,8 @@ class Radio:
         policy = si.get("adv_loc_policy")
         self._set(connected=True, firmware=firmware, node_name=si.get("name") or None,
                   node_key=si.get("public_key") or None, channel_slot=slot, problem=problem, scope=scope,
-                  battery_mv=await self._battery(), advert_position=None if policy is None else policy != 0)
+                  battery_mv=await self._battery(), advert_position=None if policy is None else policy != 0,
+                  position=own_position(si))
         log.info("radio: connected to %r over %s (firmware %s), net channel %s in slot %s",
                  self.status.node_name, self.settings.transport, firmware, self.channel_name or "-", slot)
         if missing:

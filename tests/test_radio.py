@@ -285,6 +285,23 @@ def test_it_finds_the_channel_sets_the_clock_and_feeds_the_contacts():
     asyncio.run(t())
 
 
+@pytest.mark.parametrize("info, here", [
+    ({"adv_lat": 29.57, "adv_lon": -98.88}, (29.57, -98.88)),
+    ({"adv_lat": 0.0, "adv_lon": 0.0}, None),  # MeshCore's "no position"
+    ({}, None),
+])
+def test_the_radio_says_where_it_is_from_the_nodes_own_settings(info, here):
+    async def t():
+        node = FakeNode()
+        node.self_info = {**node.self_info, **info}
+        r, _ = station([node])
+        task = asyncio.create_task(r.run())
+        await until(lambda: r.status.connected)
+        assert r.status.position == here
+        task.cancel()
+    asyncio.run(t())
+
+
 def test_a_missing_hashtag_channel_is_added_to_the_first_free_slot():
     async def t():
         node = FakeNode(channels=["Public", "#other", "", ""])
