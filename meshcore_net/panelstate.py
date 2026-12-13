@@ -189,7 +189,7 @@ class PanelState:
         if len(self._between) == self._between.maxlen:
             self._between_keys.discard(self._between[0]["key"])
         self._between.append({"key": key, "at": at, "msg": h.msg, "sender": sender, "hops": len(path),
-                              "via": resolve(path, nodes, start), "start": list(start) if start else None,
+                              "via": resolve(path, nodes, start, engine.here), "start": list(start) if start else None,
                               "snr": h.snr})
         self._between_keys.add(key)
 

@@ -293,6 +293,23 @@ def test_an_ambiguous_first_hop_is_measured_from_the_sender():
     assert (hop["name"], hop["ambiguous"]) == ("Near Castroville", True)
 
 
+def test_without_the_senders_position_the_hops_are_measured_back_from_the_station():
+    from meshcore_net.checkin import message_id
+    r = Run()
+    r.engine.here = (29.57, -98.88)  # where the station's own radio is (the runner says)
+    r.do(Advert("58" + "11" * 31, "Dunlay3", "repeater", 29.35, -98.99), T0 - 3 * MINUTE)
+    r.do(Advert("58" + "22" * 31, "Far North", "repeater", 29.99, -98.06), T0 - 2 * MINUTE)  # heard more recently
+    r.do(Advert("99" + "11" * 31, "KJ5HST Repeater", "repeater", 29.57, -98.88), T0 - 3 * MINUTE)
+    r.do(Advert("99" + "22" * 31, "Far East", "repeater", 30.18, -98.01), T0 - 2 * MINUTE)
+    r.until(T0)
+    mid = message_id(1796693520, "GED-1: QNI GN All")  # no grid, and GED-1 never advertised a position
+    r.say("GED-1: QNI GN All", T0 + 2 * MINUTE, ts=1796693520, hops=2)
+    r.do(Heard(mid, 1, ("58", "99")), T0 + 2 * MINUTE)
+    via = r.events("net.reception")[0].data["via"]
+    assert [(v["name"], v["ambiguous"]) for v in via] == [("Dunlay3", True), ("KJ5HST Repeater", True)]
+    r.assert_valid()
+
+
 def test_repeater_adverts_are_published_when_new_changed_or_a_day_old():
     r = Run()
     key = "A1B2C3D4E5F6" + "77" * 26

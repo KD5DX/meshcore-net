@@ -1030,6 +1030,25 @@ def test_between_nets_the_map_keeps_the_last_hours_paths_resolved_from_where_the
     asyncio.run(t())
 
 
+def test_between_nets_a_path_from_a_sender_with_no_position_is_measured_back_from_the_station(tmp_path):
+    async def t():
+        st = make(tmp_path, Clock())
+        panel = with_panel(st)
+        tasks = await st.start()
+        st.engine.here = (29.57, -98.88)  # where the station's own radio is
+        st.put(Advert("58" + "11" * 31, "Dunlay3", "repeater", 29.35, -98.99))
+        st.put(Advert("58" + "22" * 31, "Far North", "repeater", 29.99, -98.06))  # wins a tie on its key
+        st.put(ChannelMessage("W5XYZ Sam: anyone on?", int(T0), 1, 9.0))
+        mid = message_id(int(T0), "W5XYZ Sam: anyone on?")
+        st.put(Heard(mid, 1, ("58",), 9.0, -90))
+        await until(lambda: panel.snapshot(st.now_ms())["heard"])
+        [copy] = panel.snapshot(st.now_ms())["heard"]
+        assert copy["start"] is None
+        assert (copy["via"][0]["name"], copy["via"][0]["ambiguous"]) == ("Dunlay3", True)
+        await finish(st, tasks)
+    asyncio.run(t())
+
+
 def test_during_a_net_its_copies_are_the_nets_not_the_between_nets_map(tmp_path):
     async def t():
         st = make(tmp_path, Clock())
