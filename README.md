@@ -10,7 +10,11 @@ reports it to the club's website as it happens.
   Mico`). The older forms still count: a message starting with `QNI`, or carrying the net's
   tag. Members need only the ordinary MeshCore app. No licence is needed to take part.
 - **Paths:** the station decrypts the copies of each message its node hears, so the website
-  can show which repeaters carried every check-in.
+  can show which repeaters carried every check-in. A path names each repeater by 1 to 3 bytes of
+  its key (the sender's radio chooses), so a short one can match several repeaters: the station
+  takes the one nearest the hop next to it, working from the sender when its position is known
+  and otherwise back from the station's own position, never more than 80 km away, and marks it
+  *probably*.
 - **What it reports:** check-ins and its own messages always; everything else said on the
   channel during a net when the club publishes it. In an **EmCom exercise or an emergency
   net** it reports everything said, whatever that setting says (the club's choice, sent in
@@ -20,14 +24,15 @@ reports it to the club's website as it happens.
   - anyone may ask: `!net help`, `!net status`, `!net rollcall`, and from the club's website
     (contract 1.9) `!net news` (the latest headlines), `!net news <n>` (that one's link),
     `!net event` (the next net or event) and `!net events` (as many as fit in one message);
-  - a member runs a net: `!net open [minutes]`, `!net extend <min>`, `!net close`,
-    `!net stop`;
+  - a net operator runs a net: `!net open [minutes]`, `!net extend <min>`, `!net close`,
+    `!net stop`, and asks for an upgrade, `!net upgrade` (below);
   - During an emergency net or an exercise, `help` and `status` say so first, to everyone:
     the net runs under emergency protocols, and whoever needs help says what, where and how
     many.
 
-  The station reads the callsign from the sender's node name, so a member's node name must
-  include their callsign. The website lists the members. Anyone holding the channel's key can name a node anything, so on a private club channel
+  The station reads the callsign from the sender's node name, so an operator's node name must
+  include their callsign. The website lists the operators: the club call, and the callsigns the
+  club chooses (at mcarc.org, Site Settings → *MeshCore net operators*). Anyone holding the channel's key can name a node anything, so on a private club channel
   this is the trust the channel already has; every command reaches the website with the
   name it came from. A direct message to the station gets only a pointer to the channel,
   except in an ARES net (below).
@@ -88,10 +93,11 @@ reports it to the club's website as it happens.
   unscoped, and treats a default scope saved on its node as a problem
   ([INSTALL.md](INSTALL.md#1-the-node)).
 
-**Status:** v0.4 in development, a prototype. Its first scheduled net ran on the air on
-2026-11-30, with 7 check-ins. Before that it was bench-tested on the air with drills, with the
-website, the station and the radio each cut in the middle of a net. The design, and why it is
-built this way, is
+**Status:** in use (v1.1, [releases](https://github.com/KD5DX/meshcore-net/releases)). MCARC's
+station, *MCARC NetBot*, has run the club's weekly net from a Raspberry Pi 5 since 2026-12-01; its
+first scheduled net ran on the air on 2026-11-30, with 7 check-ins. Before that it was
+bench-tested on the air with drills, with the website, the station and the radio each cut in the
+middle of a net. The design, and why it is built this way, is
 [`docs/MESH_NET_DESIGN.md`](https://github.com/KD5DX/mcarc/blob/main/docs/MESH_NET_DESIGN.md)
 in the Medina County Amateur Radio Corporation's website repository.
 
@@ -99,9 +105,11 @@ in the Medina County Amateur Radio Corporation's website repository.
 
 - A **MeshCore node** with companion firmware, used only by the station: the USB build
   (`companion_radio_usb`) is the steadiest. The Bluetooth build works too, with the phone app
-  disconnected from it. Name it with "Bot" in it, e.g. `KD5DX NetBot`.
+  disconnected from it. Name it with "Bot" in it, e.g. `MCARC NetBot` (MeshCore is not on the
+  amateur bands, so the station's name carries no callsign).
 - A small **computer**: a Raspberry Pi (a Pi Zero 2 W is enough) or any Linux, macOS or
-  Windows machine for testing.
+  Windows machine for testing. To show the panel on a screen of its own, the Pi needs a desktop
+  (Raspberry Pi OS with desktop): MCARC's is a Pi 5 with the official 7-inch touchscreen.
 - A **website** that speaks the station API, contract v1 ([`docs/contract/`](docs/contract/)).
   [mcarc.org](https://mcarc.org) is the first one.
 
@@ -131,11 +139,22 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 ### The station's panel
 
 With `enabled = true` under `[panel]` in `config.toml`, the station serves a page of its own
-at http://127.0.0.1:8765/, for the screen of the computer it runs on: the net and its
-check-ins with their paths, everything said on the channel, and the radio, the website and
-the outbox. It works with the internet down. The channel's last 200 messages are kept on this
-computer (never sent to the website), so they are on the screen again after a restart, an
-upgrade or a power cut. It is off unless turned on, and answers only
+at http://127.0.0.1:8765/, for the screen of the computer it runs on. Four tabs: **Net**, the
+net and its check-ins with their paths; **Channel**, everything said on the channel, each line
+with its time and date; **Map**, where each check-in came from and the path it took (with no net
+open, the paths heard in the last hour); and **Station**, the radio, the website, the outbox and
+upgrades. It works with the internet down (the map's street tiles need it). The channel's last
+200 messages are kept on this computer (never sent to the website), so they are on the screen
+again after a restart, an upgrade or a power cut.
+
+| Net | Channel |
+|---|---|
+| ![The Net tab during a net: three check-ins with their hops and paths](docs/panel/net.png) | ![The Channel tab: each line with its time and date, newest first, and the Say box](docs/panel/channel.png) |
+| **Map** | **Station** |
+| ![The Map tab: each check-in's path across the repeaters, coloured by hops](docs/panel/map.png) | ![The Station tab: the radio, the website, the next net and Upgrade now](docs/panel/station.png) |
+
+*`meshcorenet panel-demo` replaying net #1 (2026-11-23), at the Pi touchscreen's 800×480. The
+demo's station is named `KD5DX NetBot`; MCARC's is `MCARC NetBot`.* It is off unless turned on, and answers only
 that computer unless told otherwise (below). A panel that cannot start is logged, and the
 station runs without it.
 
@@ -195,8 +214,11 @@ it too. Only the release GitHub marks *latest* is installed; a pre-release never
 **Publishing a release** (this repository): a PR sets the version in both `pyproject.toml` and
 `meshcore_net/__init__.py` (a test keeps them equal; `1.0.1`, or `1.1.0rc1` for a release
 candidate), then tag the merged commit `v1.0.1` (or `v1.1.0-rc1`) and publish a GitHub release
-for it. A release candidate is published as a pre-release, so stations ignore it; install one by
-hand with `uv tool install --force git+https://github.com/KD5DX/meshcore-net@v1.1.0-rc1`.
+for it. A release candidate is published as a pre-release, so stations ignore it. To try one on
+a station, install it by hand, `uv tool install --force
+git+https://github.com/KD5DX/meshcore-net@v1.1.0-rc1`, then `sudo systemctl restart meshcorenet`
+to run it. Done that way, none of the club's rule applies (no notice on the channel, no hold on
+nets, no going back): check `meshcorenet status` first, and say it on the channel yourself.
 
 ## How it is built
 
@@ -210,7 +232,7 @@ meshcore_net/
   announce.py    the station's wording, within 160 bytes
   schedule.py    which net is next, and when to announce
   auth.py        who may run a net from the channel (a member's callsign in the node name)
-  paths.py       repeater hashes to repeaters
+  paths.py       repeater hashes to repeaters, measured from a hop already placed
   contract.py    contract v1's rules, as the website applies them
   netconfig.py   the config the website sends
   radio.py       the node, through meshcore_py: reconnects forever
@@ -223,7 +245,17 @@ meshcore_net/
   panel.py       the panel's web server, inside the station
   panelauth.py   the panel's PIN, its sign-in cookie, and the lockout
   panel_static/  the panel's page, stylesheet and script
+  panelscreen.py meshcorenet install-panel: the panel on the computer's own screen at login
   demo.py        meshcorenet panel-demo: the panel over a pretend net
+  aresgate.py    the Emergency Coordinator's passcode, checked before a direct message reaches the engine
+  bulletin.py    the website's news and coming events, for !net news and !net events
+  upgrade.py     the station's side of an upgrade: the files it shares with the upgrader
+  upgrader.py    the upgrader: each new release, under the club's rule
+  signing.py     the station's key, and signing requests to the website
+  localconfig.py the station's own settings (config.toml)
+  service.py     running the station at boot (systemd)
+  hostsleep.py   noticing that the computer was asleep
+  aio.py         small asyncio helpers
 ```
 
 ## Trying it, and developing it
