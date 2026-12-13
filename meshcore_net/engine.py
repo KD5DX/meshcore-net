@@ -87,7 +87,7 @@ ADVERT_RETRY = 10 * MINUTE
 ADVERT_SETTLE = 2 * MINUTE  # none this soon after the station starts: the radio's real state is not known yet
 ADVERT_QUIET_BEFORE = 10 * MINUTE  # none this close to a scheduled net's opening, which has the air first
 
-CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "UPGRADE")  # these take a member's callsign
+CONTROL = ("OPEN", "DRILL", "EMERGENCY", "EXTEND", "CLOSE", "STOP", "UPGRADE")  # these take an operator's callsign
 UPGRADE_KEEP = 20  # upgrade holds remembered (announced, cancelled, reported), so each is acted on once
 # Exactly 160 bytes as "KD5DX NetBot: @KJ5HST Cmds: ...", so it has no room for "news [n], event(s)".
 HELP = ("Cmds: !net open|exercise|emergency [min], extend min, close, stop, status, rollcall, news, events, help. "
@@ -1157,7 +1157,7 @@ class Engine:
         return self._commands_help() if call else VISITOR_HELP
 
     def _commands_help(self) -> str:
-        """The member's list of commands: without the ARES verbs when ARES nets are off."""
+        """The operator's list of commands: without the ARES verbs when ARES nets are off."""
         return HELP if self.config.ares and self.config.ares_coordinators is None else HELP_NO_ARES
 
     def _status(self, now: int, *, visible: bool = False) -> str:

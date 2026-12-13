@@ -10,7 +10,8 @@ The rule:
 
 - Anyone on the channel may ask (``help``, ``status``, ``rollcall``) and check in.
 - Starting, extending, closing or stopping a net takes a node name containing a callsign
-  on the website's ``operators`` list: the club call and every member.
+  on the website's ``operators`` list: the club call and the callsigns the club chooses (at
+  mcarc.org, Site Settings -> MeshCore net operators; every member until 2026-12-12).
 - An emergency net also takes the website's emergency net control list (the engine
   checks that, against the same callsign).
 

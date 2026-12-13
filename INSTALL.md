@@ -10,7 +10,7 @@ runs: a node serves one connection at a time.
 1. Flash it with companion firmware at [flasher.meshcore.co.uk](https://flasher.meshcore.co.uk).
    The **USB** build (`companion_radio_usb`) is the steadiest. The Bluetooth build works too.
 2. In the MeshCore app, give it a name with "Bot" in it (community bot guidelines ask for
-   that), e.g. `KD5DX NetBot`, set it to the region's radio settings, and send a **flood
+   that), e.g. `MCARC NetBot`, set it to the region's radio settings, and send a **flood
    advert** so the mesh knows it.
 3. Bluetooth build only: disconnect the app from it (or turn off that phone's Bluetooth).
 
@@ -33,8 +33,10 @@ unscoped, which repeaters forward by default
 
 ## 2. The computer
 
-A Raspberry Pi on Raspberry Pi OS Lite (64-bit, Bookworm or later) is the usual choice; a
-Pi Zero 2 W is enough. Plug the node into a USB data port (a Pi Zero needs an OTG adapter).
+A Raspberry Pi on Raspberry Pi OS (64-bit, Bookworm or later) is the usual choice; a Pi Zero 2
+W is enough. Lite does for the station alone. To show the station's panel on a screen attached
+to the Pi, install the version with the desktop (MCARC's: a Pi 5 with the official 7-inch
+touchscreen). Plug the node into a USB data port (a Pi Zero needs an OTG adapter).
 
 ```sh
 curl -LsSf https://astral.sh/uv/install.sh | sh     # uv installs Python programs; log out and back in
@@ -53,7 +55,7 @@ meshcorenet setup
 ```
 
 It asks how the node is connected, the club's website (e.g. `https://mcarc.org`) and this
-station's id (lowercase letters, digits and hyphens, e.g. `kd5dx-1`; the officer uses the same
+station's id (lowercase letters, digits and hyphens, e.g. `netbot-1`; the officer uses the same
 name). It makes the **station key** and prints its fingerprint and public key. Everything is
 kept in `~/.config/meshcorenet/`. **Never share `station.key`**: it is how the website knows
 reports come from this station.
@@ -101,13 +103,38 @@ meshcorenet status                     # what it is doing, the next net, the las
 journalctl -u meshcorenet -f           # its log
 sudo systemctl restart meshcorenet     # restart it
 sudo systemctl stop meshcorenet        # stop it (it starts again at the next boot)
-meshcorenet update                     # upgrade from GitHub and restart
+meshcorenet update                     # upgrade now (with the upgrader of section 7: under the club's rule)
 ```
 
 MeshCoreNet is published only on GitHub, not on PyPI. Install and upgrade it as above, never
 with `pip install meshcore-net`: that name on PyPI could belong to anybody.
 
-## 7. Or run it by hand (a laptop, for testing)
+## 7. Upgrades and the panel (Linux)
+
+To upgrade itself to each new release, under the club's rule (README, *Upgrades*):
+
+```sh
+sudo ~/.local/bin/meshcorenet --home ~/.config/meshcorenet install-upgrader --user "$USER"
+```
+
+The station's panel (README, *The station's panel*) is off until `config.toml`, in
+`~/.config/meshcorenet/`, turns it on:
+
+```toml
+[panel]
+enabled = true
+listen = "lan"   # also phones and computers on the home Wi-Fi; leave it out for this computer only
+```
+
+Restart the station (`sudo systemctl restart meshcorenet`), then:
+
+```sh
+meshcorenet --home ~/.config/meshcorenet panel-pin               # with listen = "lan": the PIN they sign in with
+meshcorenet --home ~/.config/meshcorenet install-panel --open    # on this computer's screen, at every login (a desktop)
+sudo ~/.local/bin/meshcorenet --home ~/.config/meshcorenet install-panel --policy   # full screen with no touch, once
+```
+
+## 8. Or run it by hand (a laptop, for testing)
 
 Without systemd, start it in the background with its log in a file. On macOS, `caffeinate -is`
 keeps the Mac awake (on Linux, leave it out):
