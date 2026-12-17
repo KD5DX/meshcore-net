@@ -83,6 +83,10 @@ reports it to the club's website as it happens.
   minutes after starting; it counts an advert only once the node says it went, and tries a
   failed one again after 10 minutes. The node's own location setting decides whether the
   advert carries its position: `doctor` and `status` say which, and when the last one went.
+- **It tells the website about a repeater once,** when it first hears it, and again only when its
+  name, type or position changes (contract 1.14). Hearing it again, days later or when the station
+  reconnects to its radio and reads the node's contact list, sends nothing. After a restore of
+  the website's database, `meshcorenet resync-nodes` sends them all again.
 - **It never scopes its messages to a region.** Every repeater on MeshCore firmware 1.10 or
   later that lacks a region drops what is scoped to it, without a word, so the station stays
   unscoped, and treats a default scope saved on its node as a problem
@@ -125,6 +129,7 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet ares-passcode` | Sets the passcode the club's Emergency Coordinator activates ARES nets with, by direct message. Kept as a hash; a new one replaces it at once |
 | `meshcorenet panel-pin` | Sets the PIN that phones and computers on the home Wi-Fi sign in to the panel with. A new PIN signs every device out |
 | `meshcorenet alerts discord` | Sets the Discord channel the station tells when the website refuses it (below). `alerts test` posts a sample of each message, marked TEST; `alerts off` takes it away |
+| `meshcorenet resync-nodes` | Sends every repeater and room to the website again, with what it last sent for each: only after the website lost its copy (a restore of its database). A running station does it within a second |
 | `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it, and puts it in the desktop's menu. `--open` opens it now; `--remove` takes it away; `sudo … --policy` lets it go full screen with no touch |
 
 `mcnet` is the same command, shorter.

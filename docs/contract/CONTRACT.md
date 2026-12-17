@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.13
+# MeshCoreNet station API: contract v1.14
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -258,6 +258,17 @@ At most **100 events** and **256 KB**. Each event is
 A `net.changed` for a net the site has no row for changes no row. Send `net.opened` first.
 The outbox's order does that.
 
+**When a station sends `node.seen` (1.14).** A station sends `node.seen` for a repeater or room
+server when it first hears it, and again only when what the site holds for it would change: its
+`name`, `type` or position. A sighting with no name or no position is not a change, because the
+site keeps the name and the position it has when a `node.seen` carries none. The station keeps
+what it sent by the 12-hex `key`, so a node heard under two public keys that share their first 6
+bytes is sent once. It never sends a node again only because time passed, so the time of a
+node's latest `node.seen` is when it last changed, not when it was last heard. To rebuild a
+site's list (after its database was restored), the station's operator runs `meshcorenet
+resync-nodes`, which sends every node again with the name, type and position the station last
+sent for it.
+
 **An activation's record (1.7).** Where a club's Emergency Coordinator activates an ARES net
 (an EmCom exercise or an emergency net), the net's `net.opened` says so:
 - `activated_by` and `activated_node`: the coordinator's callsign, and the first 6 bytes of
@@ -512,6 +523,14 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.14** (December 2026), all within schema 1:
+- A station sends `node.seen` only for a node that is new, or whose name, type or position changed
+  (see "`POST /events`", after the table). A station before 1.14 also sends a node again whenever
+  it hears it a day or more after it last sent it, and so sends most of them each time it
+  reconnects to its radio and reads the radio's contact list. A site needs no change: what it
+  holds for a node is the same, and only the time of its latest `node.seen` means "last changed"
+  instead of "last heard".
 
 **1.13** (December 2026), all within schema 1:
 - A 503 may carry `reason` (`database-limit` or `database`) and, with `database-limit`, a
