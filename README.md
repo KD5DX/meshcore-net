@@ -124,6 +124,7 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet install-service` | Runs the station at boot (Linux, systemd) |
 | `meshcorenet update` | With the upgrader installed, asks it to upgrade now (under the club's rule, below). Without it, upgrades MeshCoreNet from where it came from (GitHub, or its git checkout) and restarts the service |
 | `meshcorenet install-upgrader` | Upgrades the station to each new release by itself, under the club's rule (Linux, systemd; below). `--print` shows what it writes, `--remove` takes it away |
+| `meshcorenet install-wifi-watchdog` | Restarts the Wi-Fi, then the computer, when the router stops answering, never during a net (Linux, systemd, NetworkManager; below). `--print` shows what it writes, `--remove` takes it away |
 | `meshcorenet simulate` | Runs a net with no radio and no website, and prints what would happen |
 | `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept. `--lan` opens it to the Wi-Fi too, with a PIN made up and printed |
 | `meshcorenet ares-passcode` | Sets the passcode the club's Emergency Coordinator activates ARES nets with, by direct message. Kept as a hash; a new one replaces it at once |
@@ -198,6 +199,29 @@ station's log. If the station's own internet is down, nothing can go out until i
 one message says when it was away. `meshcorenet doctor` and `status` show whether alerts are set
 and any open incident.
 
+## When the Wi-Fi stops
+
+On 2026-12-17 the club station's Raspberry Pi stopped passing traffic over Wi-Fi at 03:35 and
+stayed off the network for 13 hours. The station ran on and kept every event, but nothing noticed,
+and a hard reset brought it back. The Wi-Fi watchdog does what that reset did, sooner:
+
+```sh
+sudo meshcorenet --home ~/.config/meshcorenet install-wifi-watchdog --user <the station's account>
+```
+
+Every 30 seconds it pings the router. When the router has not answered for **3 minutes**, it turns
+the Wi-Fi off and on again, and again every 5 minutes. After **15 minutes** it restarts the
+computer, but never while a net is open or due within 30 minutes (the upgrader's margin), and at
+most once in 6 hours, so a router that is down itself is no loop. When the router answers and the
+internet beyond it does not, it does nothing: nothing on this computer can mend that. When someone
+has switched the Wi-Fi off, it leaves it off.
+
+It runs as the station's account. Its sudo rule allows only `nmcli radio wifi off`, `nmcli radio
+wifi on` and `systemctl reboot`. It will not install while the router does not answer a ping.
+`meshcorenet status` shows it and its last outage; the log is
+`journalctl -u meshcorenet-wifi-watchdog`. `meshcorenet wifi-watchdog --dry-run` says what it
+would do and changes nothing; `install-wifi-watchdog --remove` takes it away.
+
 ## Upgrades
 
 `sudo meshcorenet --home ~/.config/meshcorenet install-upgrader --user <the station's account>`
@@ -247,6 +271,7 @@ meshcore_net/
   site.py        the website: signed calls, and delivering the outbox
   watchdog.py    when to tell the club that the website is refusing the station, and the words
   alerts.py      the Discord webhook: its allow-list, its owner-only file, and the post
+  wifiwatch.py   the Wi-Fi watchdog: when to restart the Wi-Fi or the computer, and its unit and sudo rule
   store.py       SQLite: the engine's state and the outbox, committed together
   runner.py      everything running together
   cli.py         the meshcorenet command
