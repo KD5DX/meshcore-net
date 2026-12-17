@@ -810,8 +810,8 @@ def read_secret(prompt: str) -> str:
 def resync_nodes(args: argparse.Namespace) -> int:
     cfg = load_config(args)
     (cfg.home / RESYNC_FILE).write_text(f"{int(time.time() * 1000)}\n", encoding="utf-8")
-    print("Asked the station to send every repeater and room to the website again, as the website last had "
-          "them. A running station does it within a second; a stopped one, when it starts. It is needed only "
+    print("Asked the station to send every repeater and room to the website again, with what it last sent for "
+          "each. A running station does it within a second; a stopped one, when it starts. It is needed only "
           "after the website lost its copy (a restore of its database): otherwise a repeater goes up only "
           "when it is new or changes.")
     return 0
