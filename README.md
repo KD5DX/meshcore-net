@@ -124,6 +124,7 @@ Installing and registering a station: [**INSTALL.md**](INSTALL.md).
 | `meshcorenet panel-demo` | The station's panel, showing a pretend net (`--scenario net1` or `drill`) at http://127.0.0.1:8766/: no radio, no website, nothing kept. `--lan` opens it to the Wi-Fi too, with a PIN made up and printed |
 | `meshcorenet ares-passcode` | Sets the passcode the club's Emergency Coordinator activates ARES nets with, by direct message. Kept as a hash; a new one replaces it at once |
 | `meshcorenet panel-pin` | Sets the PIN that phones and computers on the home Wi-Fi sign in to the panel with. A new PIN signs every device out |
+| `meshcorenet alerts discord` | Sets the Discord channel the station tells when the website refuses it (below). `alerts test` posts a sample of each message, marked TEST; `alerts off` takes it away |
 | `meshcorenet install-panel` | Opens the panel on the station computer's own screen at every login (a Linux desktop, such as the Pi's), once the station serves it, and puts it in the desktop's menu. `--open` opens it now; `--remove` takes it away; `sudo … --policy` lets it go full screen with no touch |
 
 `mcnet` is the same command, shorter.
@@ -167,6 +168,30 @@ With `listen = "lan"` it also answers phones and computers on the home Wi-Fi, at
 five minutes. The station's own screen never asks for the PIN. Until a PIN is set, other
 devices are shown only how to set one. Don't forward the port: the panel is for the home
 network.
+
+## When the website refuses the station
+
+The station keeps everything it hears while the website is away, and sends it when it is back.
+It also tells the club. When the website has refused it, or not answered it, for 10 minutes, the
+station posts to a Discord channel: what is failing (no answer, a refused key, the website's
+database at its daily limit and when that resets), since when, and how many events are waiting.
+It posts again every 30 minutes, at any hour, and once more when the website answers and the
+events have gone up. The website's own alerts cannot do this when its database is the thing
+refusing, and the station runs elsewhere.
+
+Make a webhook in the channel's settings (Integrations, Webhooks, New Webhook, Copy Webhook URL),
+then on the station:
+
+```sh
+meshcorenet alerts discord            # paste the URL; it is not shown, and is kept readable by you only
+meshcorenet alerts discord --mention '<@&ROLE_ID>'   # or with a role to mention
+meshcorenet alerts test               # a sample alert and a sample "fixed", marked TEST
+```
+
+Only Discord's own webhook addresses are accepted. Without one, the same messages go to the
+station's log. If the station's own internet is down, nothing can go out until it is back; then
+one message says when it was away. `meshcorenet doctor` and `status` show whether alerts are set
+and any open incident.
 
 ## Upgrades
 
@@ -215,6 +240,8 @@ meshcore_net/
   netconfig.py   the config the website sends
   radio.py       the node, through meshcore_py: reconnects forever
   site.py        the website: signed calls, and delivering the outbox
+  watchdog.py    when to tell the club that the website is refusing the station, and the words
+  alerts.py      the Discord webhook: its allow-list, its owner-only file, and the post
   store.py       SQLite: the engine's state and the outbox, committed together
   runner.py      everything running together
   cli.py         the meshcorenet command

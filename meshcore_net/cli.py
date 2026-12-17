@@ -387,10 +387,28 @@ def doctor(args) -> int:
             f"next: {nxt.title}, {when(nxt.opens_at, netcfg.timezone)}" if nxt else
             "no scheduled net in the next 8 weeks (commanded nets still work)")
 
+    from . import alerts
+    try:
+        target = alerts.load_alerts(cfg.home)
+    except alerts.AlertsError as e:
+        fail("alerts", f"{e}; set it again with `meshcorenet alerts discord`")
+    else:
+        say(OK if target else WARN, "alerts",
+            ("posted to Discord when the website refuses the station for 10 minutes"
+             + (f", mentioning {target.mention}" if target.mention else "") + " (`meshcorenet alerts test` checks it)")
+            if target else "no Discord webhook: when the website refuses the station, only its log says so "
+                           "(`meshcorenet alerts discord` sets one)")
+
     if station_running(cfg):
         st = read_status(cfg) or {}
         radio = st.get("radio") or {}
         age = (time.time() * 1000 - (st.get("updated_at") or 0)) / 1000
+        incident = (st.get("watchdog") or {}).get("incident")
+        if incident:
+            n = incident.get("alerts_sent", 0)
+            where = "posted to Discord" if (st.get("watchdog") or {}).get("discord") == "set" else "written to its log"
+            say(WARN, "watchdog", f"the website has refused the station since {when(incident.get('since'))}; "
+                                  f"{n} alert{'' if n == 1 else 's'} {where}")
         if radio.get("connected") and radio.get("channel_slot") is not None and not radio.get("problem"):
             say(OK, "radio", f"the running station is connected to {radio.get('node_name')!r} (firmware "
                              f"{radio.get('firmware')}), channel in slot {radio.get('channel_slot')}; "
@@ -523,6 +541,12 @@ def status(args) -> int:
         nxt = st.get("next")
         print("  Next      " + (f"{nxt['title']}, {when(nxt['opens_at'])}" if nxt else "none scheduled"))
         print("  Upgrades  " + _upgrades_line(cfg.home))
+        wd = st.get("watchdog")
+        if isinstance(wd, dict):
+            inc = wd.get("incident")
+            print(f"  Watchdog  Discord {wd.get('discord')}; " + (
+                f"the website has refused the station since {when(inc.get('since'))}, "
+                f"{inc.get('alerts_sent', 0)} alert(s) posted" if inc else "the website is answering"))
         print(f"  Updated   {when(st.get('updated_at'))}" + ("" if running else " (the last time it ran)"))
     if cfg.db_file.exists():
         store = Store(cfg.db_file)
@@ -775,6 +799,58 @@ def ares_passcode(args: argparse.Namespace) -> int:
     return 0
 
 
+def read_secret(prompt: str) -> str:
+    """One line typed without an echo; or, from a pipe, the first line."""
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().strip()
+    return getpass.getpass(f"{prompt}: ").strip()
+
+
+def alerts_command(args: argparse.Namespace) -> int:
+    """Where the station's watchdog tells the club that the website is refusing it."""
+    from . import alerts
+    from .watchdog import local_time, sample_posts
+
+    cfg = load_config(args)
+    if args.action == "discord":
+        url = read_secret("The Discord webhook URL (the channel's settings: Integrations, Webhooks, Copy Webhook URL)")
+        try:
+            path = alerts.write_alerts(cfg.home, url, args.mention or "", now=int(time.time() * 1000))
+        except alerts.AlertsError as e:
+            print(f"meshcorenet: {e}; nothing was changed", file=sys.stderr)
+            return 2
+        print(f"Saved ({path}, readable by you only). The station uses it at once, with no restart: when the "
+              "website refuses it for 10 minutes, it posts to that channel, again every 30 minutes, and once when "
+              "it is fixed.\nCheck it with `meshcorenet alerts test`, which posts a sample of each, marked TEST.")
+        return 0
+    if args.action == "off":
+        if alerts.remove_alerts(cfg.home):
+            print("Discord alerts are off: when the website refuses the station, it is only in its log.")
+        else:
+            print("Discord alerts were not on.")
+        return 0
+    try:
+        target = alerts.load_alerts(cfg.home)
+    except alerts.AlertsError as e:
+        print(f"meshcorenet: {e}; set it again with `meshcorenet alerts discord`", file=sys.stderr)
+        return 2
+    if target is None:
+        print("No Discord webhook is set: `meshcorenet alerts discord` sets one.")
+        return 1
+    alert, fixed = sample_posts(cfg.station, local_time, int(time.time() * 1000))
+
+    async def both() -> list[bool]:
+        return [(await alerts.post(target.webhook, p, target.mention))[0] for p in (alert, fixed)]
+    results = asyncio.run(both())
+    if all(results):
+        print("Posted a TEST alert and a TEST \"fixed\" to the channel. If both are there, the station's alerts "
+              "will reach it.")
+        return 0
+    print("Discord refused the post, or could not be reached (the log line above says which): check the webhook "
+          "in the channel's settings, and set it again with `meshcorenet alerts discord`.")
+    return 1
+
+
 def panel_pin(args: argparse.Namespace) -> int:
     from .panelauth import PinError, Secret, write_secret
 
@@ -1007,6 +1083,12 @@ def main(argv: list[str] | None = None) -> int:
 
     command("panel-pin", help="set the PIN other devices on the home Wi-Fi sign in to the station's panel with"
             ).set_defaults(func=panel_pin)
+    p = command("alerts", help="where the station tells the club that the website is refusing it: a Discord channel")
+    p.add_argument("action", choices=["discord", "test", "off"],
+                   help="discord: set the channel's webhook (typed without an echo, or piped); test: post a sample "
+                        "alert and a sample fixed; off: take the webhook away")
+    p.add_argument("--mention", help="with discord: who the alerts mention, <@&ROLE_ID>, @here or @everyone")
+    p.set_defaults(func=alerts_command)
     command("ares-passcode", help="set the passcode the Emergency Coordinator activates ARES nets with"
             ).set_defaults(func=ares_passcode)
     p = command("install-panel", help="open the station's panel on this computer's screen at login (Linux desktop)")

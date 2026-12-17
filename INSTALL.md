@@ -87,6 +87,14 @@ Every line should be ✓. Each ✗ says what to fix. The usual ones:
 | radio: no USB serial device | Cable (some are power-only), or the node is not on USB companion firmware |
 | channel: the node has no channel 'X' | A private channel must be added to the node in the app (a `#hashtag` one is added automatically) |
 
+Then point its alerts at the club's Discord channel (a webhook from the channel's settings), so
+the club hears when the website refuses the station; `doctor` warns until this is set:
+
+```sh
+meshcorenet alerts discord
+meshcorenet alerts test
+```
+
 ## 6. Run it at boot (Linux)
 
 ```sh

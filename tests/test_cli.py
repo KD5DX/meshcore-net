@@ -341,3 +341,105 @@ def test_update_restarts_the_service_when_there_is_one(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
     assert cli.main(["update"]) == 0
     assert runs[-1] == ["systemctl", "restart", "meshcorenet"]
+
+
+# ---- alerts: where the watchdog tells the club ------------------------------------------------
+
+HOOK = "https://discord.com/api/webhooks/123456/token-for-tests"
+
+
+def alerts_cmd(home, monkeypatch, *args, stdin: str = ""):
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    return cli.main(["--home", str(home), "alerts", *args])
+
+
+def test_alerts_discord_keeps_the_webhook_for_the_station_only_and_never_prints_it(tmp_path, monkeypatch, capsys):
+    from meshcore_net.alerts import ALERTS_FILE, load_alerts
+    setup(tmp_path)
+    capsys.readouterr()
+    assert alerts_cmd(tmp_path, monkeypatch, "discord", "--mention", "<@&42>", stdin=HOOK + "\n") == 0
+    assert stat.S_IMODE((tmp_path / ALERTS_FILE).stat().st_mode) == 0o600
+    target = load_alerts(tmp_path)
+    assert (target.webhook, target.mention) == (HOOK, "<@&42>")
+    out = capsys.readouterr()
+    assert "readable by you only" in out.out and "meshcorenet alerts test" in out.out
+    assert HOOK not in out.out + out.err
+
+
+def test_alerts_discord_refuses_a_lookalike_and_keeps_the_one_it_had(tmp_path, monkeypatch, capsys):
+    from meshcore_net.alerts import load_alerts
+    setup(tmp_path)
+    alerts_cmd(tmp_path, monkeypatch, "discord", stdin=HOOK)
+    assert alerts_cmd(tmp_path, monkeypatch, "discord", stdin="https://discord.com.evil.example/api/webhooks/1/x") == 2
+    assert "not a Discord webhook address" in capsys.readouterr().err
+    assert load_alerts(tmp_path).webhook == HOOK
+    assert alerts_cmd(tmp_path, monkeypatch, "discord", "--mention", "@Net Control", stdin=HOOK) == 2
+
+
+def test_alerts_test_posts_a_sample_alert_and_a_sample_fixed(tmp_path, monkeypatch, capsys):
+    from meshcore_net import alerts
+    setup(tmp_path)
+    alerts_cmd(tmp_path, monkeypatch, "discord", stdin=HOOK)
+    sent = []
+
+    async def post(webhook, p, mention, **kw):
+        sent.append((webhook, p))
+        return True, False
+    monkeypatch.setattr(alerts, "post", post)
+    capsys.readouterr()
+    assert alerts_cmd(tmp_path, monkeypatch, "test") == 0
+    assert [p.kind for _, p in sent] == ["alert", "fixed"] and all(w == HOOK for w, _ in sent)
+    assert all(p.title.startswith("TEST: MeshCore station kd5dx-1") for _, p in sent)
+    assert "Posted a TEST alert and a TEST \"fixed\"" in capsys.readouterr().out
+
+
+def test_alerts_test_says_when_discord_refused_or_nothing_is_set(tmp_path, monkeypatch, capsys):
+    from meshcore_net import alerts
+    setup(tmp_path)
+    assert alerts_cmd(tmp_path, monkeypatch, "test") == 1
+    assert "No Discord webhook is set: `meshcorenet alerts discord`" in capsys.readouterr().out
+    alerts_cmd(tmp_path, monkeypatch, "discord", stdin=HOOK)
+
+    async def refused(webhook, p, mention, **kw):
+        return False, False
+    monkeypatch.setattr(alerts, "post", refused)
+    capsys.readouterr()
+    assert alerts_cmd(tmp_path, monkeypatch, "test") == 1
+    assert "Discord refused the post" in capsys.readouterr().out
+
+
+def test_alerts_off_takes_the_webhook_away(tmp_path, monkeypatch, capsys):
+    from meshcore_net.alerts import load_alerts
+    setup(tmp_path)
+    alerts_cmd(tmp_path, monkeypatch, "discord", stdin=HOOK)
+    assert alerts_cmd(tmp_path, monkeypatch, "off") == 0 and load_alerts(tmp_path) is None
+    assert "only in its log" in capsys.readouterr().out
+    assert alerts_cmd(tmp_path, monkeypatch, "off") == 0
+    assert "were not on" in capsys.readouterr().out
+
+
+def test_doctor_says_whether_discord_alerts_are_set(tmp_path, monkeypatch, capsys):
+    from meshcore_net.alerts import ALERTS_FILE, write_alerts
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"))
+    assert code == 0 and "! alerts: no Discord webhook" in out and "meshcorenet alerts discord" in out
+    write_alerts(tmp_path, HOOK, "", now=1)
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"))
+    assert code == 0 and "✓ alerts: posted to Discord" in out and HOOK not in out
+    (tmp_path / ALERTS_FILE).write_text('{"discord": "https://evil.example/api/webhooks/1/x"}')
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"))
+    assert code == 1 and "✗ alerts: not a Discord webhook address" in out
+
+
+def test_doctor_and_status_report_an_open_incident(tmp_path, monkeypatch, capsys):
+    import time
+    now = int(time.time() * 1000)
+    running = {"updated_at": now, "radio": {"connected": True, "node_name": "KD5DX NetBot", "channel_slot": 3},
+               "host": {}, "website": {"heartbeat": 503}, "outbox": {"pending": 4}, "net": None, "next": None,
+               "watchdog": {"discord": "set", "incident": {"since": now - 25 * 60_000, "alerting": True,
+                                                         "alerts_sent": 1}}}
+    code, out = doctor(tmp_path, monkeypatch, capsys, example_json(station="kd5dx-1"), running)
+    assert "! watchdog: the website has refused the station since " in out and "1 alert posted to Discord" in out
+    assert cli.main(["--home", str(tmp_path), "status"]) == 0
+    out = capsys.readouterr().out
+    assert "Watchdog  Discord set; the website has refused the station since " in out
