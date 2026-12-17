@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.12
+# MeshCoreNet station API: contract v1.13
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -110,6 +110,20 @@ Any other method gets 405. What a station does with each status:
 | 503 | The site cannot do its part; nothing was written | Keep everything and retry with backoff |
 
 503 is never used for the station's own mistakes, so a station can always retry a 503.
+
+From 1.13 a 503 says why when the site's database refused (`{"error": "unavailable",
+"detail": "…", "reason": "…"}`):
+
+- `reason: "database-limit"`: the database has used up its daily allowance and refuses every
+  request until it resets. On mcarc.org that is Cloudflare D1's free plan, counted across the
+  site's account per UTC day. The response carries `Retry-After`, the seconds until the reset.
+  Nothing the station sends can be stored before then.
+- `reason: "database"`: any other database failure. No `Retry-After`.
+
+A 503 without `reason` failed for another cause (the site's content did not load, for example),
+or comes from a site before 1.13. `detail` is for a person reading a log; never act on its words.
+A station may use `reason` and `Retry-After` to say why it is waiting and how long, and to hold
+back deliveries until the reset. One that ignores them retries with backoff, as before.
 
 ### `GET /config`
 
@@ -498,6 +512,11 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.13** (December 2026), all within schema 1:
+- A 503 may carry `reason` (`database-limit` or `database`) and, with `database-limit`, a
+  `Retry-After` header (see "Endpoints", after the status table). A station before 1.13 ignores
+  both and retries with backoff as before; a site before 1.13 sends neither.
 
 **1.12** (December 2026), all within schema 1:
 - `GET /commands` may carry a `!net` command an officer typed on the console. The station says it
