@@ -59,7 +59,6 @@ ANNOUNCE_LATENESS = MINUTE  # an announcement overdue by more than this (the sta
 # over traffic. It waits up to half the cadence; then that one is skipped.
 EMCOMM_KINDS = ("drill", "emergency")
 QUIET_BEFORE_ANNOUNCE = MINUTE
-NODE_REFRESH = 24 * 60 * MINUTE  # an unchanged repeater is published again once a day
 HANDLED_KEEP = 35 * 24 * 60 * MINUTE
 CONSOLE_KEEP = 200  # console command ids remembered, so a command the website hands out twice runs once
 COMMANDS_KEEP = 200  # channel command ids remembered, so a command the mesh delivers twice runs once
@@ -268,8 +267,14 @@ class UpgradeFiles:
     last: Last | None
 
 
+@dataclass(frozen=True)
+class ResyncNodes:
+    """Send every repeater and room the station knows to the website again (``meshcorenet
+    resync-nodes``), after the website's copy was lost."""
+
+
 Input = Union[Tick, ChannelMessage, Heard, DirectMessage, ConsoleCommand, Advert, ConfigUpdate, Health, Sent, Adverted,
-              PanelCommand, PanelSay, BulletinUpdate, UpgradeFiles]
+              PanelCommand, PanelSay, BulletinUpdate, UpgradeFiles, ResyncNodes]
 
 
 # ---- actions --------------------------------------------------------------------------------
@@ -333,6 +338,36 @@ class RequestUpgrade:
 
 
 Action = Union[Send, Reply, Silence, Emit, Log, PanelAnswer, SelfAdvert, RequestUpgrade]
+
+
+def site_view(before: list | None, name: str | None, kind: str, lat: float | None, lon: float | None) -> list:
+    """What the website holds for a repeater or room once it has this sighting, as
+    ``[name, type, lat, lon]``: its update keeps the name and the position it has when a sighting
+    carries none. ``before`` is what it held, as this function gave it."""
+    name = name or None
+    if before is not None:
+        name = name or before[0]
+        if lat is None or lon is None:
+            lat, lon = before[2], before[3]
+    return [name, kind, lat, lon]
+
+
+def rekeyed(published: dict, nodes: dict) -> dict | None:
+    """``published`` as a station before contract 1.14 kept it (by full key, ``[name, lat, lon]``),
+    keyed instead by the website's 12-hex key, each entry what the website holds: a key's copies
+    folded oldest first, as the website's update folded them. None when there is nothing to change."""
+    if all(len(k) == 12 for k in published):
+        return None
+    out: dict[str, dict] = {}
+    for key, p in sorted(published.items(), key=lambda kv: kv[1]["at"]):
+        if len(p["sig"]) == 3:
+            name, lat, lon = p["sig"]
+            kind = (nodes.get(key) or {}).get("type", "repeater")
+        else:
+            name, kind, lat, lon = p["sig"]
+        before = out.get(key[:12])
+        out[key[:12]] = {"sig": site_view(before["sig"] if before else None, name, kind, lat, lon), "at": p["at"]}
+    return out
 
 
 def parse_command(text: str, *, bang: bool = False) -> tuple[str | None, str | None]:
@@ -421,6 +456,12 @@ class Engine:
             self.s.setdefault("advert_at", None)  # ... and before the station sent adverts
             self.s.setdefault("advert_tried", None)
             self.s.setdefault("upgrade", {"announced": [], "cancelled": {}, "reported": []})  # ... and upgrades
+            moved = rekeyed(self.s["published"], self.s["nodes"])  # ... and before contract 1.14
+            if moved is not None:
+                self._pending.append(Log("info", f"repeaters and rooms sent to the website: {len(self.s['published'])} "
+                                                 f"records by full key are now {len(moved)} by the website's 12-hex "
+                                                 f"key; none is sent again"))
+                self.s["published"] = moved
             if self.s["net"]:
                 self._pending.append(Log("info", f"resumed net {self.s['net']['id']} silently"))
 
@@ -464,6 +505,8 @@ class Engine:
             self.bulletin = inp.bulletin
         elif isinstance(inp, UpgradeFiles):
             out += self._upgrade_files(inp, now)
+        elif isinstance(inp, ResyncNodes):
+            out += self._resync_nodes(now)
         else:
             raise TypeError(f"not an engine input: {inp!r}")
         return out
@@ -745,15 +788,32 @@ class Engine:
         self.s["nodes"][key] = {"name": a.name, "type": a.type, "lat": lat, "lon": lon, "last_seen": now}
         if a.type not in FORWARDING_TYPES:
             return []
-        signature = [a.name, lat, lon]
-        before = self.s["published"].get(key)
-        if before and before["sig"] == signature and now - before["at"] < NODE_REFRESH:
+        # Contract 1.14: a repeater or room goes up when it is new, or when what the website holds
+        # for it would change; never only because time passed, or because the radio's contact list
+        # was read again. Kept by the website's key, so one heard under two full keys that share
+        # their first 6 bytes (35 were, on 2026-12-15) goes up once.
+        key12 = key[:12]
+        before = self.s["published"].get(key12)
+        view = site_view(before["sig"] if before else None, a.name, a.type, lat, lon)
+        if before and before["sig"] == view:
             return []
-        self.s["published"][key] = {"sig": signature, "at": now}
+        self.s["published"][key12] = {"sig": view, "at": now}
         # A node with no clock set advertises 1970; the website would refuse the whole batch.
         advert_at = a.advert_at if a.advert_at and EPOCH_MS_MIN <= a.advert_at <= EPOCH_MS_MAX else None
-        return [Emit("node.seen", now, {"key": key[:12], "name": a.name or None, "type": a.type, "lat": lat,
+        return [Emit("node.seen", now, {"key": key12, "name": a.name or None, "type": a.type, "lat": lat,
                                         "lon": lon, "advert_at": advert_at})]
+
+    def _resync_nodes(self, now: int) -> list[Action]:
+        """Every repeater and room sent to the website, sent again as the website held it: once per
+        12-hex key, with the name and position it kept when a later sighting carried none (a node's
+        own record holds only its latest sighting). Then only changes go up, as before."""
+        sent = self.s["published"]
+        for p in sent.values():
+            p["at"] = now
+        return [Log("info", f"resync: {len(sent)} repeaters and rooms sent to the website again")] + [
+            Emit("node.seen", now, {"key": k, "name": p["sig"][0], "type": p["sig"][1], "lat": p["sig"][2],
+                                    "lon": p["sig"][3], "advert_at": None})
+            for k, p in sorted(sent.items())]
 
     # ---- commands ---------------------------------------------------------------------------
 
