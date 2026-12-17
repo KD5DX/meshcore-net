@@ -453,3 +453,63 @@ def test_doctor_and_status_report_an_open_incident(tmp_path, monkeypatch, capsys
     assert cli.main(["--home", str(tmp_path), "status"]) == 0
     out = capsys.readouterr().out
     assert "Watchdog  Discord set; the website has refused the station since " in out
+
+
+def test_install_wifi_watchdog_print_shows_the_unit_and_the_sudo_rule(tmp_path, capsys):
+    from meshcore_net import wifiwatch
+    import getpass
+    setup(tmp_path)
+    me = getpass.getuser()
+    assert cli.main(["--home", str(tmp_path), "install-wifi-watchdog", "--bin", "/opt/bin", "--print"]) == 0
+    out = capsys.readouterr().out
+    assert f"ExecStart=/opt/bin/meshcorenet --home {tmp_path} wifi-watchdog" in out
+    assert f"User={me}" in out
+    assert wifiwatch.SUDOERS.format(user=me) in out
+
+
+def test_install_wifi_watchdog_needs_root_and_says_how(tmp_path, capsys, monkeypatch):
+    setup(tmp_path)
+    monkeypatch.setattr(service, "can_install", lambda: "needs root")
+    assert cli.main(["--home", str(tmp_path), "install-wifi-watchdog"]) == 1
+    err = capsys.readouterr().err
+    assert "needs root" in err and "Run: sudo " in err and "install-wifi-watchdog --user" in err
+
+
+def test_install_wifi_watchdog_refuses_while_the_router_does_not_answer(tmp_path, capsys, monkeypatch):
+    from meshcore_net import wifiwatch
+    setup(tmp_path)
+    monkeypatch.setattr(service, "can_install", lambda: None)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(wifiwatch.Host, "gateway", lambda self: "192.168.86.1")
+    monkeypatch.setattr(wifiwatch.Host, "ping", lambda self, gw: False)
+
+    def never(*a, **kw):
+        raise AssertionError("installed with the router silent")
+
+    monkeypatch.setattr(wifiwatch, "install", never)
+    assert cli.main(["--home", str(tmp_path), "install-wifi-watchdog"]) == 1
+    assert "(192.168.86.1) does not answer a ping now" in capsys.readouterr().err
+
+
+def test_status_shows_the_wifi_watchdog_and_its_last_outage(tmp_path, capsys, monkeypatch):
+    from meshcore_net import wifiwatch
+    setup(tmp_path)
+    (tmp_path / "status.json").write_text(json.dumps({
+        "pid": 1, "version": "1.3.0", "updated_at": 1_797_500_000_000, "channel": "#mcarc",
+        "radio": {"connected": True}, "website": {}, "outbox": {}, "net": None, "next": None}))
+    assert cli.main(["--home", str(tmp_path), "status"]) == 0
+    assert "Wi-Fi" not in capsys.readouterr().out  # not installed, never out: nothing to say
+    wifiwatch.save(tmp_path, {"last": {"from": 1_797_500_000_000, "to": 1_797_500_000_000 + 17 * 60_000,
+                                       "bounces": 3, "rebooted": True}})
+    monkeypatch.setattr(wifiwatch, "is_installed", lambda: True)
+    assert cli.main(["--home", str(tmp_path), "status"]) == 0
+    line = [x for x in capsys.readouterr().out.splitlines() if x.startswith("  Wi-Fi")][0]
+    assert line.startswith("  Wi-Fi     watched (") and "for 17 minutes; Wi-Fi restarted 3 times" in line
+
+
+def test_install_wifi_watchdog_needs_networkmanager(tmp_path, capsys, monkeypatch):
+    setup(tmp_path)
+    monkeypatch.setattr(service, "can_install", lambda: None)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    assert cli.main(["--home", str(tmp_path), "install-wifi-watchdog"]) == 1
+    assert "not run by NetworkManager" in capsys.readouterr().err
