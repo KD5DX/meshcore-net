@@ -13,6 +13,7 @@
     meshcorenet panel-pin        set the PIN other devices sign in to the station's panel with
     meshcorenet ares-passcode    set the passcode the Emergency Coordinator activates ARES nets with
     meshcorenet install-panel    open the station's panel on this computer's screen at login
+    meshcorenet install-wifi-watchdog  restart the Wi-Fi, then the computer, when the router stops answering
 
 Everything lives in one folder: ``~/.config/meshcorenet`` unless ``--home`` or
 ``MESHCORENET_HOME`` says otherwise.
@@ -548,6 +549,9 @@ def status(args) -> int:
             print(f"  Watchdog  Discord {wd.get('discord')}; " + (
                 f"the website has refused the station since {when(inc.get('since'))}, "
                 f"{inc.get('alerts_sent', 0)} alert(s) posted" if inc else "the website is answering"))
+        wifi = _wifi_line(cfg.home)
+        if wifi:
+            print("  Wi-Fi     " + wifi)
         print(f"  Updated   {when(st.get('updated_at'))}" + ("" if running else " (the last time it ran)"))
     if cfg.db_file.exists():
         store = Store(cfg.db_file)
@@ -959,6 +963,16 @@ def _upgrades_line(home: Path) -> str:
     return auto + (f"; last {last}" if last else "")
 
 
+def _wifi_line(home: Path) -> str | None:
+    from . import wifiwatch
+
+    last = wifiwatch.describe(home)
+    if wifiwatch.is_installed():
+        return ("watched (the Wi-Fi is restarted after 3 minutes without the router, the computer after 15)"
+                + (f"; {last}" if last else ""))
+    return f"not watched; {last}" if last else None
+
+
 def upgrader_step(args) -> int:
     """``meshcorenet upgrader <step>``: one step of the upgrader script (upgrader.py)."""
     from .upgrader import main_step
@@ -1008,6 +1022,60 @@ def install_upgrader(args) -> int:
         print("ran:", " ".join(c))
     print(f"Wrote {path}. It looks for a new release every 15 minutes, and when an operator asks "
           "(!net upgrade, or the panel).\nLogs: journalctl -u meshcorenet-upgrade -f")
+    return 0
+
+
+def wifi_watchdog(args) -> int:
+    """``meshcorenet wifi-watchdog``: what the Wi-Fi watchdog's service runs (wifiwatch.py)."""
+    from . import wifiwatch
+
+    setup_logging(args.verbose)
+    with contextlib.suppress(KeyboardInterrupt):
+        wifiwatch.watch(home_of(args), wifiwatch.Host(dry_run=args.dry_run))
+    return 0
+
+
+def install_wifi_watchdog(args) -> int:
+    import pwd
+
+    from . import wifiwatch
+    from .service import can_install
+
+    cfg = load_config(args)
+    user = args.user or os.environ.get("SUDO_USER") or getpass.getuser()
+    bin_dir = args.bin or f"{pwd.getpwnam(user).pw_dir}/.local/bin"
+    unit = wifiwatch.unit_text(station=cfg.station, user=user, home=cfg.home, bin_dir=bin_dir)
+    if args.print:
+        print(f"# {wifiwatch.UNITS_DIR / wifiwatch.UNIT_NAME}\n{unit}")
+        print(f"# {wifiwatch.SUDOERS_PATH}\n{wifiwatch.SUDOERS.format(user=user)}")
+        return 0
+    why = can_install()
+    if why:
+        print(f"meshcorenet: cannot install the Wi-Fi watchdog here: {why}.", file=sys.stderr)
+        if why == "needs root":
+            exe = shutil.which("meshcorenet") or sys.argv[0]
+            print(f"Run: sudo {exe} --home {cfg.home} install-wifi-watchdog --user {user}", file=sys.stderr)
+        return 1
+    if args.remove:
+        for c in wifiwatch.remove():
+            print("ran:", " ".join(c))
+        print("The Wi-Fi watchdog is off.")
+        return 0
+    if not shutil.which("nmcli"):
+        print("meshcorenet: this computer's network is not run by NetworkManager (no nmcli), and the Wi-Fi "
+              "watchdog works through it.", file=sys.stderr)
+        return 1
+    host = wifiwatch.Host()
+    gw = host.gateway()
+    if not gw or not host.ping(gw):
+        print(f"meshcorenet: the router ({gw or 'no default route'}) does not answer a ping now, so the watchdog "
+              "would restart this computer. Mend the network first.", file=sys.stderr)
+        return 1
+    for c in wifiwatch.install(unit, user):
+        print("ran:", " ".join(c))
+    print(f"The Wi-Fi watchdog pings the router ({gw}) every 30 seconds. Without an answer it restarts the Wi-Fi "
+          "after 3 minutes, and the computer after 15, never during a net and at most once in 6 hours.\n"
+          f"Logs: journalctl -u {wifiwatch.UNIT_NAME} -f")
     return 0
 
 
@@ -1083,6 +1151,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--result", required=True)
     p.add_argument("--reason", default="")
     up.set_defaults(func=upgrader_step)
+    p = command("install-wifi-watchdog", help="restart the Wi-Fi, then the computer, when the router stops "
+                                              "answering (Linux, systemd, NetworkManager)")
+    p.add_argument("--user", help="the account the station runs as (default: you)")
+    p.add_argument("--bin", help="where meshcorenet is (default: the user's ~/.local/bin)")
+    p.add_argument("--print", action="store_true", help="only print the unit and the sudo rule")
+    p.add_argument("--remove", action="store_true", help="take it away again")
+    p.set_defaults(func=install_wifi_watchdog)
+    p = command("wifi-watchdog", help="watch the router and bring the Wi-Fi back (what the watchdog's service runs)")
+    p.add_argument("--dry-run", action="store_true", help="say what it would do, and change nothing")
+    p.set_defaults(func=wifi_watchdog)
 
     sim = command("simulate", help="run a net with no radio and no website, and print what would happen")
     sim.add_argument("scenario", nargs="?", default="net1", choices=sorted(SCENARIOS),
