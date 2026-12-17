@@ -13,7 +13,8 @@ from meshcore_net.contract import check_batch
 from meshcore_net.engine import ConsoleCommand
 from meshcore_net.runner import console_commands
 from meshcore_net.signing import KEY_HEADER, SIGNATURE_HEADER, TIME_HEADER, StationKey, signing_string
-from meshcore_net.site import BACKOFF_MIN_S, UNAUTHORIZED_RETRY_S, Delivery, Site, check_site_url
+from meshcore_net.site import (BACKOFF_MIN_S, RETRY_AFTER_MAX_S, UNAUTHORIZED_RETRY_S, Delivery, Site,
+                               check_site_url)
 from meshcore_net.store import Event, Store
 
 STATION = "kd5dx-test"
@@ -34,7 +35,7 @@ class Website:
     def __init__(self):
         self.stored: dict[int, str] = {}
         self.batches: list[list[int]] = []
-        self.force: list[int] = []  # statuses to answer with, one per request, before behaving
+        self.force: list = []  # statuses (or whole responses) to answer with, one per request, before behaving
         self.max_events = 100
         self.refuse_text = "REFUSE"
         self.registered = False
@@ -57,8 +58,10 @@ class Website:
             return web.json_response({"error": "unauthorized", "reason": "bad-signature"}, status=401)
         self.who.append(who)
         if self.force:
-            status = self.force.pop(0)
-            return web.json_response({"error": "forced"}, status=status)
+            forced = self.force.pop(0)
+            if isinstance(forced, web.Response):
+                return forced
+            return web.json_response({"error": "forced"}, status=forced)
         if endpoint == "config":
             if request.headers.get("If-None-Match") == 'W/"1"':
                 return web.Response(status=304, headers={"ETag": 'W/"1"'})
@@ -299,3 +302,75 @@ def test_a_malformed_commands_answer_yields_no_commands():
                                           {"id": 2, "text": None, "by": "X"}, "NET STOP",
                                           {"id": 4, "text": "NET STOP", "by": "KJ5HST"}]}) == [
         ConsoleCommand(4, "NET STOP", "KJ5HST")]
+
+
+# ---- the website's database refusing (contract 1.13) -----------------------------------------
+
+def refused(reason: str | None, retry_after: str | None = None) -> web.Response:
+    """A 503 as mcarc.org sends one from 1.13."""
+    body = {"error": "unavailable", "detail": "events: D1 batch failed"} | ({"reason": reason} if reason else {})
+    return web.json_response(body, status=503, headers={"Retry-After": retry_after} if retry_after else {})
+
+
+def test_the_database_limit_holds_deliveries_until_the_reset_the_website_gives():
+    async def t(site, website, store):
+        store.commit({}, [command(1), command(2)], NOW)
+        d = Delivery(store, site)
+        website.force = [refused("database-limit", "4800")]
+        assert await d.step() == 4800  # 1 h 20 min: until midnight UTC, not every 5 s to 5 min
+        assert d.last.retry_after == 4800 and d.last.site_reason == "database-limit"
+        assert store.pending_count() == 2 and d.backoff_s == 0
+        assert await drain(d) == [0] and sorted(website.stored) == [1, 2]
+    serve(t)
+
+
+@pytest.mark.parametrize("header, wait", [
+    ("999999", RETRY_AFTER_MAX_S),  # never longer than a day
+    ("0", BACKOFF_MIN_S),  # never a busy loop
+    ("Wed, 21 Oct 2026 07:28:00 GMT", BACKOFF_MIN_S),  # the date form: not ours; back off as usual
+    ("soon", BACKOFF_MIN_S),
+])
+def test_a_retry_after_is_bounded_and_only_whole_seconds_count(header, wait):
+    async def t(site, website, store):
+        store.commit({}, [command(1)], NOW)
+        website.force = [refused("database-limit", header)]
+        assert await Delivery(store, site).step() == wait
+    serve(t)
+
+
+def test_another_database_failure_backs_off_as_before_and_says_why():
+    async def t(site, website, store):
+        store.commit({}, [command(1)], NOW)
+        d = Delivery(store, site)
+        website.force = [refused("database")]
+        assert await d.step() == BACKOFF_MIN_S
+        assert d.last.site_reason == "database" and d.last.retry_after is None
+        assert "HTTP 503 database" in d.last.reason
+    serve(t)
+
+
+def test_failing_since_is_the_first_failure_and_ends_with_a_delivery():
+    async def t(site, website, store):
+        clock = [NOW / 1000]
+        store.commit({}, [command(1)], NOW)
+        d = Delivery(store, site, clock=lambda: clock[0])
+        assert d.failing_since is None
+        website.force = [503, 503]
+        await d.step()
+        assert d.failing_since == NOW
+        clock[0] += 60
+        await d.step()
+        assert d.failing_since == NOW  # still the first
+        clock[0] += 60
+        assert await d.step() == 0 and d.failing_since is None
+    serve(t)
+
+
+def test_a_refused_credential_counts_as_failing():
+    async def t(site, website, store):
+        store.commit({}, [command(1)], NOW)
+        site.key, site.token = None, "not-the-token-0123456789"
+        d = Delivery(store, site, clock=lambda: NOW / 1000)
+        await d.step()
+        assert d.failing_since == NOW and d.last.status == 401
+    serve(t)
