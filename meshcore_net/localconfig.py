@@ -31,6 +31,7 @@ KEY_FILE = "station.key"
 DB_FILE = "station.db"
 STATUS_FILE = "status.json"
 LOCK_FILE = "station.lock"
+RESYNC_FILE = "resync-nodes"  # left by `meshcorenet resync-nodes`; the running station takes it away
 
 
 class LocalConfigError(ValueError):

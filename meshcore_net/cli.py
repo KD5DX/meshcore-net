@@ -38,7 +38,8 @@ from pathlib import Path
 from . import __version__
 from .contract import STATION_ID, check_batch
 from .hostsleep import span
-from .localconfig import CONFIG_FILE, PANEL_PORT, LocalConfig, LocalConfigError, PanelSettings, default_home, render
+from .localconfig import (CONFIG_FILE, PANEL_PORT, RESYNC_FILE, LocalConfig, LocalConfigError, PanelSettings,
+                          default_home, render)
 from .netconfig import ConfigError, NetConfig
 from .radio import TRANSPORTS, Radio, RadioSettings, find_serial_ports, scope_problem
 from .schedule import next_occurrence
@@ -806,6 +807,16 @@ def read_secret(prompt: str) -> str:
     return getpass.getpass(f"{prompt}: ").strip()
 
 
+def resync_nodes(args: argparse.Namespace) -> int:
+    cfg = load_config(args)
+    (cfg.home / RESYNC_FILE).write_text(f"{int(time.time() * 1000)}\n", encoding="utf-8")
+    print("Asked the station to send every repeater and room to the website again, as the website last had "
+          "them. A running station does it within a second; a stopped one, when it starts. It is needed only "
+          "after the website lost its copy (a restore of its database): otherwise a repeater goes up only "
+          "when it is new or changes.")
+    return 0
+
+
 def alerts_command(args: argparse.Namespace) -> int:
     """Where the station's watchdog tells the club that the website is refusing it."""
     from . import alerts
@@ -1089,6 +1100,8 @@ def main(argv: list[str] | None = None) -> int:
                         "alert and a sample fixed; off: take the webhook away")
     p.add_argument("--mention", help="with discord: who the alerts mention, <@&ROLE_ID>, @here or @everyone")
     p.set_defaults(func=alerts_command)
+    command("resync-nodes", help="send every repeater and room to the website again (after its database was "
+                                 "restored)").set_defaults(func=resync_nodes)
     command("ares-passcode", help="set the passcode the Emergency Coordinator activates ARES nets with"
             ).set_defaults(func=ares_passcode)
     p = command("install-panel", help="open the station's panel on this computer's screen at login (Linux desktop)")
