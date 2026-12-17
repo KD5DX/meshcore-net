@@ -24,6 +24,10 @@ Around it run:
 - the **sleep watch** (``hostsleep.SleepWatch``), every 5 seconds: when the computer was
   asleep it says so in the log, and the heartbeat goes at once, since a computer that wakes
   for a few seconds may not stay up for the next one;
+- the **watchdog** (``watchdog.py``), every 30 seconds: when the website has refused the station,
+  or not answered it, for 10 minutes, it posts to the club's Discord channel (``alerts.py``, the
+  webhook set with ``meshcorenet alerts discord``), again every 30 minutes, and once when it is
+  fixed. Its state is kept in the store, so a restart neither forgets an incident nor repeats it;
 - the **transmitter**, which keeps at least 2 seconds between the node's transmissions,
   holds them while the node is reconnecting (2 minutes at most: a late net message is
   worse than none), and drops everything queued on ``Silence``.
@@ -56,6 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from . import alerts
 from .aio import wait_event
 from .bulletin import Bulletin, BulletinError
 from .checkin import has_position
@@ -71,6 +76,8 @@ from .upgrade import REQUEST_FILE, read_hold, read_last, signature
 from .signing import StationKey
 from .site import Answer, Delivery, Site
 from .store import Event, Store
+from .watchdog import Post, Seen, decide, posted
+from .watchdog import Reply as WebsiteReply  # not engine.Reply, a reply sent on the air
 
 log = logging.getLogger("meshcorenet")
 
@@ -89,6 +96,8 @@ RESTART_MIN_S = 1.0  # a loop that failed waits this long before it runs again, 
 RESTART_MAX_S = 60.0  # ... up to this, and back to the minimum after a run this long without failing
 PANEL_LOG_EVERY_S = 60.0  # a panel hook that keeps failing is reported at most this often
 PANEL_ANSWER_S = 5.0  # how long a button on the panel waits for the engine's answer
+WATCH_S = 30.0  # how often the watchdog looks
+WATCH_STATE = "watchdog"  # its state, in the store's meta
 
 
 def console_commands(body: Any) -> list[ConsoleCommand]:
@@ -103,6 +112,15 @@ def console_commands(body: Any) -> list[ConsoleCommand]:
         if type(id_) is int and id_ >= 1 and isinstance(text, str) and isinstance(by, str):
             out.append(ConsoleCommand(id_, text[:500], by[:20]))
     return out
+
+
+def reply(a: Answer | None) -> WebsiteReply | None:
+    """An answer from the website, as the watchdog reads it."""
+    if a is None:
+        return None
+    body = a.body if isinstance(a.body, dict) else {}
+    detail = body.get("reason") if a.status == 401 and isinstance(body.get("reason"), str) else None
+    return WebsiteReply(a.status, a.site_reason, a.retry_after, a.error, detail)
 
 
 class NodeName:
@@ -264,7 +282,8 @@ class Station:
                  send_gap_s: float = SEND_GAP_S, commands_poll_s: float = COMMANDS_POLL_S,
                  commands_backoff_s: float = COMMANDS_BACKOFF_S, sleep_watch: SleepWatch | None = None,
                  commit: Callable[[], str | None] = source_commit, bulletin_poll_s: float = BULLETIN_POLL_S,
-                 bulletin_retry_s: float = BULLETIN_RETRY_S):
+                 bulletin_retry_s: float = BULLETIN_RETRY_S, watch_s: float = WATCH_S,
+                 alert_post: Callable[..., Any] | None = None):
         self.cfg = cfg
         self.clock = clock
         self.clock_synced = clock_synced
@@ -299,7 +318,14 @@ class Station:
         self.ares_gate = Gate(cfg.home)
         self.started = clock()
         self.last_heartbeat: Answer | None = None
+        self.heartbeat_failing_since: int | None = None  # ms: the first unanswered heartbeat since a good one
         self._wake = asyncio.Event()
+        self._site_back = asyncio.Event()  # a heartbeat was answered again after failing
+        self.watch_s = watch_s
+        self.alert_post = alert_post or alerts.post
+        self.watch_view: dict[str, Any] = {}  # for status.json: Discord set or not, and any open incident
+        self._watch_saved: str | None = None
+        self._alerts_problem: str | None = None
         self._beat_now = asyncio.Event()
         self._health = Health()
         self._upgrade_files: tuple | None = None  # what the upgrader's files looked like when last read
@@ -591,12 +617,15 @@ class Station:
     async def _deliver(self) -> None:
         while True:
             self._wake.clear()
+            self._site_back.clear()
             wait = await self.delivery.step()
             self._health_changed()
             if wait is None:
                 await wait_event(self._wake, IDLE_DELIVERY_S)
             elif wait > 0:
-                await asyncio.sleep(wait)
+                # The website answering a heartbeat again ends the wait early: after a database
+                # limit's Retry-After (hours), the events go up as soon as it is back.
+                await wait_event(self._site_back, wait)
 
     def heartbeat_body(self) -> dict[str, Any]:
         r = self.radio.status
@@ -621,7 +650,13 @@ class Station:
         while True:
             self._beat_now.clear()
             self.last_heartbeat = await self.site.heartbeat(self.heartbeat_body())
-            if self.last_heartbeat.status != 204:
+            if self.last_heartbeat.status == 204:
+                if self.heartbeat_failing_since is not None:
+                    self._site_back.set()
+                self.heartbeat_failing_since = None
+            else:
+                if self.heartbeat_failing_since is None:
+                    self.heartbeat_failing_since = self.now_ms()
                 log.debug("heartbeat: %s", self.last_heartbeat.reason)
             self._health_changed()
             self.write_status()
@@ -658,6 +693,67 @@ class Station:
                 log.debug("console commands: %s", a.reason)
             await asyncio.sleep(wait)
 
+    # ---- the watchdog ------------------------------------------------------------------------
+
+    async def _watch(self) -> None:
+        while True:
+            await self.watch()
+            await asyncio.sleep(self.watch_s)
+
+    def watch_seen(self) -> Seen:
+        net = self.engine.net if self.engine else None
+        return Seen(now=self.now_ms(), heartbeat=reply(self.last_heartbeat),
+                    heartbeat_failing_since=self.heartbeat_failing_since, delivery=reply(self.delivery.last),
+                    delivery_failing_since=self.delivery.failing_since, pending=self.store.pending_count(),
+                    net=net["title"] if net else None)
+
+    async def watch(self) -> Post | None:
+        """One look: decide, post, keep the state. Returns what it tried to post."""
+        try:
+            state = json.loads(self.store.get(WATCH_STATE) or "{}")
+        except ValueError:
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        target, problem = self._alerts_target()
+        state, p = decide(state, self.watch_seen(), self.cfg.station)
+        if p is not None:
+            ok, network = await self._post_alert(p, target, problem)
+            state = posted(state, p, ok=ok, network=network, now=self.now_ms())
+        saved = json.dumps(state, sort_keys=True)
+        if saved != self._watch_saved:  # the store is on an SD card: write only what changed
+            self.store.put(WATCH_STATE, saved)
+            self._watch_saved = saved
+        self.watch_view = {
+            "discord": "not set" if target is None and problem is None else f"unusable: {problem}" if problem
+            else "set",
+            "incident": None if not state.get("since") else {
+                "since": state["since"], "alerting": bool(state.get("opened")), "alerts_sent": state.get("sent", 0)},
+        }
+        return p
+
+    def _alerts_target(self) -> tuple[alerts.Target | None, str | None]:
+        try:
+            return alerts.load_alerts(self.cfg.home), None
+        except alerts.AlertsError as e:
+            return None, str(e)
+
+    async def _post_alert(self, p: Post, target: alerts.Target | None, problem: str | None) -> tuple[bool, bool]:
+        if problem is not None:
+            if problem != self._alerts_problem:
+                log.error("the watchdog cannot post to Discord: %s", problem)
+            self._alerts_problem = problem
+            return False, False
+        self._alerts_problem = None
+        if target is None:
+            log.warning("%s. %s (No Discord webhook is set, so this is only in the log: `meshcorenet alerts "
+                        "discord` sets one.)", p.title, p.text.replace("\n\n", " "))
+            return True, False
+        ok, network = await self.alert_post(target.webhook, p, target.mention)
+        if ok:
+            log.info("told Discord: %s", p.title)
+        return ok, network
+
     def write_status(self) -> None:
         """``status.json``, for ``meshcorenet status`` and ``doctor`` while the station runs."""
         if self.engine is None:
@@ -683,6 +779,7 @@ class Station:
             | {"checkins": len(net["checkins"])},
             "next": None if not nxt else {"title": nxt.title, "date": nxt.date, "opens_at": nxt.opens_at},
             "upgrade": self.engine.upgrade_view(self.now_ms()),
+            "watchdog": self.watch_view or None,
         }
         self._upgrade_said = json.dumps(body["upgrade"], sort_keys=True)
         path = self.cfg.status_file
@@ -717,7 +814,8 @@ class Station:
         self.write_status()
         loops = {"input": self._consume, "clock": self._tick, "radio": self.radio.run, "transmitter": self.tx.run,
                  "delivery": self._deliver, "heartbeat": self._heartbeat, "config": self._poll_config,
-                 "commands": self._poll_commands, "bulletin": self._poll_bulletin, "sleep": self.sleep.run}
+                 "commands": self._poll_commands, "bulletin": self._poll_bulletin, "sleep": self.sleep.run,
+                 "watchdog": self._watch}
         return [asyncio.create_task(self._supervise(name, loop), name=name) for name, loop in loops.items()]
 
     async def _start_panel(self) -> None:

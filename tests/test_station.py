@@ -38,12 +38,16 @@ class Clock:
         return self.t
 
 
+LIMIT_ANSWER = Answer(503, {"error": "unavailable", "detail": "x", "reason": "database-limit"}, retry_after=3600)
+
+
 class FakeSite:
     def __init__(self):
         self.station = STATION
         self.down = False
         self.raise_next = 0  # heartbeats that raise
         self.refuse = False  # answer as a website that does not know this station's key
+        self.limit = False  # answer as mcarc.org does when its database hit its daily limit (contract 1.13)
         self.stored: dict[int, dict] = {}
         self.heartbeats: list[dict] = []
         self.config_body = example_json([], channel="#mcarc-test")
@@ -64,6 +68,8 @@ class FakeSite:
     async def events(self, events):
         if self.down:
             return Answer(0, error="unreachable")
+        if self.limit:
+            return LIMIT_ANSWER
         for e in events:
             assert e["seq"] not in self.stored or self.stored[e["seq"]] == e, "a seq was reused"
             self.stored[e["seq"]] = e
@@ -75,6 +81,8 @@ class FakeSite:
             raise RuntimeError("the heartbeat broke")
         if self.down:
             return Answer(0, error="unreachable")
+        if self.limit:
+            return LIMIT_ANSWER
         if self.refuse:
             return Answer(401, {"error": "unauthorized", "reason": "unknown-key"})
         self.heartbeats.append(body)
@@ -885,3 +893,117 @@ def test_the_websites_own_check_accepts_real_heartbeats_and_keeps_every_new_fiel
     assert kept[0]["ok"]["host"]["last_sleep_s"] == 125 and kept[0]["ok"]["radio"]["channel_found"] is False
     assert len(kept[0]["ok"]["radio"]["problem"]) == 200  # cut to the contract's limit, not refused
     assert kept[1]["ok"]["radio"]["channel_slot"] == 3 and kept[1]["ok"]["host"]["last_sleep_at"] is None
+
+
+# ---- the watchdog ----------------------------------------------------------------------------
+
+HOOK = "https://discord.com/api/webhooks/123/token-for-tests"
+
+
+class FakeDiscord:
+    def __init__(self):
+        self.posts: list = []
+        self.ok = True
+
+    async def __call__(self, webhook, post, mention):
+        assert webhook == HOOK
+        self.posts.append(post)
+        return (self.ok, False)
+
+    def kinds(self) -> list[str]:
+        return [p.kind for p in self.posts]
+
+
+def watched(tmp_path, clock, site, discord, **kw) -> Station:
+    from meshcore_net.alerts import write_alerts
+    write_alerts(tmp_path, HOOK, "", now=1)
+    return make(tmp_path, clock, site, alert_post=discord, watch_s=0.01, **kw)
+
+
+async def minutes(clock, n: int, step_s: float = 30.0):
+    """Move the station's clock on ``n`` minutes, letting its loops run at each step."""
+    for _ in range(int(n * 60 / step_s)):
+        clock.t += step_s
+        await asyncio.sleep(0.03)
+
+
+def test_the_watchdog_tells_discord_after_10_minutes_and_once_when_it_is_fixed(tmp_path):
+    async def t():
+        clock, site, discord = Clock(), FakeSite(), FakeDiscord()
+        st = watched(tmp_path, clock, site, discord)
+        tasks = await st.start()
+        await until(lambda: site.heartbeats)
+        site.limit = True
+        await minutes(clock, 8)
+        assert discord.posts == []  # under 10 minutes: nothing
+        await minutes(clock, 4)
+        await until(lambda: discord.kinds() == ["alert"])
+        assert discord.posts[0].title == "MeshCore station kd5dx-test: the website's database hit its daily limit"
+        status = json.loads((tmp_path / "status.json").read_text())
+        assert status["watchdog"]["discord"] == "set" and status["watchdog"]["incident"]["alerts_sent"] == 1
+        assert HOOK not in (tmp_path / "status.json").read_text()
+        await minutes(clock, 10)
+        assert discord.kinds() == ["alert"]  # the next is 30 minutes after the first
+        site.limit = False
+        await until(lambda: discord.kinds() == ["alert", "fixed"])
+        assert discord.posts[1].title == "MeshCore station kd5dx-test: the website is answering again"
+        await minutes(clock, 2)
+        assert discord.kinds() == ["alert", "fixed"]
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_restart_mid_incident_neither_forgets_it_nor_says_it_again(tmp_path):
+    async def t():
+        clock, site, discord = Clock(), FakeSite(), FakeDiscord()
+        first = watched(tmp_path, clock, site, discord)
+        tasks = await first.start()
+        site.down = True
+        await minutes(clock, 12)
+        await until(lambda: discord.kinds() == ["alert"])
+        await stop(tasks)
+        first.store.close()
+
+        clock.t += MINUTE  # the station restarts; the website is still away
+        second = watched(tmp_path, clock, site, discord)
+        tasks = await second.start()
+        await minutes(clock, 5)
+        assert discord.kinds() == ["alert"]
+        await minutes(clock, 23)  # past 30 minutes after the first alert
+        await until(lambda: discord.kinds() == ["alert", "alert"])
+        assert discord.posts[1].count == 2
+        since = discord.posts[0].text.split(" (")[0]  # "Since 7:30 PM": when the website went away
+        assert discord.posts[1].text.startswith(since + " (")  # not when the second process started
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_with_no_webhook_set_the_alert_goes_to_the_log(tmp_path, caplog):
+    async def t():
+        clock, site = Clock(), FakeSite()
+        st = make(tmp_path, clock, site, watch_s=0.01)
+        tasks = await st.start()
+        site.down = True
+        await minutes(clock, 11)
+        await until(lambda: "meshcorenet alerts discord" in caplog.text)
+        status = json.loads((tmp_path / "status.json").read_text())
+        assert status["watchdog"]["discord"] == "not set"
+        await stop(tasks)
+    with caplog.at_level("WARNING", logger="meshcorenet"):
+        asyncio.run(t())
+    assert "MeshCore station kd5dx-test can't reach the website" in caplog.text
+
+
+def test_a_database_limits_long_wait_ends_as_soon_as_a_heartbeat_is_answered(tmp_path):
+    async def t():
+        clock, site = Clock(), FakeSite()
+        st = make(tmp_path, clock, site)
+        tasks = await st.start()
+        site.limit = True
+        drill(st)
+        await until(lambda: st.store.pending_count() > 0 and st.delivery.last is LIMIT_ANSWER)
+        site.limit = False  # the limit resets long before the hour the 503 asked for
+        await until(lambda: st.store.pending_count() == 0)
+        assert "net.opened" in site.types()
+        await stop(tasks)
+    asyncio.run(t())
