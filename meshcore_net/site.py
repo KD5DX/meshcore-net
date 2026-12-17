@@ -13,6 +13,11 @@ order, and does what the contract's status table says for each answer:
 | 413 | Send smaller batches |
 | 503, no answer, anything else | Keep everything; retry with backoff |
 
+From contract 1.13 a 503 may say the website's database refused (``reason``: ``database-limit`` or
+``database``), and for the daily limit carry ``Retry-After``, the seconds until it resets. Deliveries
+then wait that long (at most a day) instead of backing off from 5 seconds; heartbeats go on, and the
+runner wakes delivery early once one is answered again.
+
 Before sending, each batch is checked with the website's own rules (``contract.check_batch``),
 so a malformed event is set aside here, with the website's words, without costing a round trip.
 """
@@ -43,6 +48,7 @@ TIMEOUT_S = 20
 BACKOFF_MIN_S = 5
 BACKOFF_MAX_S = 300
 UNAUTHORIZED_RETRY_S = 60
+RETRY_AFTER_MAX_S = 24 * 3600  # a Retry-After longer than a day is not believed
 EVENT_INDEX = re.compile(r"^events\[(\d+)\]")
 
 
@@ -69,6 +75,14 @@ class Answer:
     body: Any = None
     etag: str | None = None
     error: str | None = None
+    retry_after: int | None = None  # a Retry-After header in whole seconds; None without one (or a date)
+
+    @property
+    def site_reason(self) -> str | None:
+        """Why a 503 failed, when the website says (contract 1.13: ``database-limit``, ``database``)."""
+        b = self.body if isinstance(self.body, dict) else {}
+        r = b.get("reason")
+        return r if self.status == 503 and isinstance(r, str) and r else None
 
     @property
     def reason(self) -> str:
@@ -122,7 +136,7 @@ class Site:
                     parsed = json.loads(raw) if raw else None
                 except ValueError:
                     parsed = None
-                return Answer(r.status, parsed, r.headers.get("ETag"))
+                return Answer(r.status, parsed, r.headers.get("ETag"), retry_after=retry_after(r.headers))
         except (aiohttp.ClientError, TimeoutError, OSError) as e:
             return Answer(0, error=str(e) or type(e).__name__)
 
@@ -154,6 +168,12 @@ class Site:
                                sign_with=self.key)
 
 
+def retry_after(headers: Any) -> int | None:
+    """A ``Retry-After`` of whole seconds. The HTTP-date form is not one mcarc.org sends: None."""
+    raw = (headers.get("Retry-After") or "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
 @dataclass
 class Delivery:
     """Empties the outbox into ``POST /events``. Call ``step`` until it returns None."""
@@ -165,6 +185,7 @@ class Delivery:
     backoff_s: float = 0
     last: Answer | None = None
     delivered: int = 0
+    failing_since: int | None = None  # ms: the first failed attempt since the last delivery
     _log_key: str = field(default="", repr=False)
 
     @property
@@ -193,6 +214,7 @@ class Delivery:
             self.store.mark_sent(seqs, now)
             self.delivered += len(seqs)
             self.backoff_s = 0
+            self.failing_since = None
             self._log_key = "ok"
             log.info("delivered events %d-%d (%s)", seqs[0], seqs[-1], a.body)
             return 0
@@ -213,10 +235,18 @@ class Delivery:
                 log.warning("the website already has events up to seq %d (this station's store was replaced?); "
                             "renumbered %d undelivered events above it", top, n)
                 return 0
+        if self.failing_since is None:
+            self.failing_since = now
         if a.status == 401:
             self._say("error", f"401 {a.reason}", f"the website refused this station's credential ({a.reason}); "
                                                   "events are kept. `meshcorenet doctor` explains")
             return UNAUTHORIZED_RETRY_S
+        if a.status == 503 and a.retry_after is not None:
+            wait = min(RETRY_AFTER_MAX_S, max(BACKOFF_MIN_S, a.retry_after))
+            self._say("warning", f"wait {a.site_reason}", f"the website asks the station to wait ({a.reason}); "
+                                                          f"{self.store.pending_count()} events kept, trying again "
+                                                          f"in {wait // 60} min, or as soon as it answers again")
+            return wait
         self.backoff_s = min(BACKOFF_MAX_S, max(BACKOFF_MIN_S, self.backoff_s * 2))
         self._say("warning", f"down {a.status}", f"could not deliver events ({a.reason}); "
                                                  f"{self.store.pending_count()} kept, retrying")
