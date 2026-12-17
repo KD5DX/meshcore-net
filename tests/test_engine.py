@@ -10,9 +10,11 @@ import pytest
 from meshcore_net.announce import channel_bytes
 from meshcore_net.contract import check_batch
 from meshcore_net.engine import (ANSWERS_MAX, HELP, Advert, ChannelMessage, ConsoleCommand, DirectMessage, Emit,
-                                 Engine, Health, Heard, Log, Reply, Send, Sent, Silence, Tick, ConfigUpdate, parse_command)
+                                 Engine, Health, Heard, Log, Reply, ResyncNodes, Send, Sent, Silence, Tick, ConfigUpdate,
+                                 parse_command, rekeyed)
 from meshcore_net.checkin import message_id
 from meshcore_net.netconfig import NetConfig, example_json
+from meshcore_net.radio import contact_advert
 from meshcore_net.schedule import MINUTE
 
 STATION = "kd5dx-test"
@@ -310,21 +312,169 @@ def test_without_the_senders_position_the_hops_are_measured_back_from_the_statio
     r.assert_valid()
 
 
-def test_repeater_adverts_are_published_when_new_changed_or_a_day_old():
+HONDO = "a1b2c3d4e5f6" + "77" * 26
+ROOM = "c3d4e5f60718" + "00" * 26
+# Red Hawk as the Pi had it on 2026-12-15: one 12-hex key, two full keys, one copy with a
+# position and one without (35 repeaters were like this). The website keys them as one.
+RED_FIX = "11b1f1bb9d20" + "ab" * 26
+RED_NONE = "11b1f1bb9d20" + "cd" * 26
+DAY = 1440 * MINUTE
+
+
+def seen(r: Run) -> list[tuple]:
+    return [(e.data["key"], e.data["name"], e.data["type"], e.data["lat"], e.data["lon"])
+            for e in r.events("node.seen")]
+
+
+def test_a_repeater_goes_up_when_first_heard_and_never_again_while_unchanged():
     r = Run()
-    key = "A1B2C3D4E5F6" + "77" * 26
-    r.do(Advert(key, "Hondo Rptr", "repeater", 29.348, -99.141, 1796690000000), T0)
-    r.do(Advert(key, "Hondo Rptr", "repeater", 29.348, -99.141, 1796690001000), T0 + MINUTE)       # unchanged
-    r.do(Advert(key, "Hondo Rptr", "repeater", 29.349, -99.141, 1796690002000), T0 + 2 * MINUTE)   # moved
-    r.do(Advert(key, "Hondo Rptr", "repeater", 29.349, -99.141, 1796690003000), T0 + 1442 * MINUTE)  # a day on
-    r.do(Advert("c0" + "11" * 31, "AI5KC", "companion", 29.4, -98.8), T0)                          # not published
-    r.do(Advert("c3d4e5f60718" + "00" * 26, "Castroville Room", "room", 0.0, 0.0, 0), T0)            # no clock, no fix
-    seen = [e.data for e in r.events("node.seen")]
-    assert [(d["key"], d["lat"]) for d in seen] == [("a1b2c3d4e5f6", 29.348), ("a1b2c3d4e5f6", 29.349),
-                                                   ("a1b2c3d4e5f6", 29.349), ("c3d4e5f60718", None)]
-    assert seen[-1] == {"key": "c3d4e5f60718", "name": "Castroville Room", "type": "room", "lat": None,
-                        "lon": None, "advert_at": None}
+    for i, at in enumerate((T0, T0 + MINUTE, T0 + DAY + 2 * MINUTE, T0 + 30 * DAY)):
+        r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141, 1796690000000 + i * 1000), at)
+    assert seen(r) == [("a1b2c3d4e5f6", "Hondo Rptr", "repeater", 29.348, -99.141)]
     r.assert_valid()
+
+
+def test_a_change_of_position_name_or_type_goes_up():
+    r = Run()
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater"), T0)                                # no position yet
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141), T0 + MINUTE)      # a position
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.349, -99.141), T0 + 2 * MINUTE)  # moved
+    r.do(Advert(HONDO, "Hondo North", "repeater", 29.349, -99.141), T0 + 3 * MINUTE)  # renamed
+    r.do(Advert(HONDO, "Hondo North", "room", 29.349, -99.141), T0 + 4 * MINUTE)      # now a room server
+    assert [s[1:] for s in seen(r)] == [("Hondo Rptr", "repeater", None, None),
+                                        ("Hondo Rptr", "repeater", 29.348, -99.141),
+                                        ("Hondo Rptr", "repeater", 29.349, -99.141),
+                                        ("Hondo North", "repeater", 29.349, -99.141),
+                                        ("Hondo North", "room", 29.349, -99.141)]
+    r.assert_valid()
+
+
+def test_a_sighting_without_a_position_or_a_name_is_not_a_change():
+    # The website keeps the name and the position it has when a sighting carries none, so there
+    # is nothing to tell it.
+    r = Run()
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141), T0)
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater"), T0 + MINUTE)
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 0.0, 0.0), T0 + 2 * MINUTE)     # MeshCore's "none"
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 30.1, -668.1), T0 + 3 * MINUTE)  # garbled: none
+    r.do(Advert(HONDO, "", "repeater", 29.348, -99.141), T0 + 4 * MINUTE)
+    assert len(seen(r)) == 1
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.35, -99.141), T0 + 5 * MINUTE)
+    assert seen(r)[-1] == ("a1b2c3d4e5f6", "Hondo Rptr", "repeater", 29.35, -99.141)
+
+
+def test_companions_never_go_up_and_a_room_with_no_clock_or_fix_goes_up_without_them():
+    r = Run()
+    r.do(Advert("c0" + "11" * 31, "AI5KC", "companion", 29.4, -98.8), T0)
+    r.do(Advert(ROOM, "Castroville Room", "room", 0.0, 0.0, 0), T0)
+    assert [e.data for e in r.events("node.seen")] == [
+        {"key": "c3d4e5f60718", "name": "Castroville Room", "type": "room", "lat": None, "lon": None,
+         "advert_at": None}]
+    r.assert_valid()
+
+
+def test_the_contact_list_replayed_on_every_connect_sends_nothing_new():
+    contacts = [{"public_key": HONDO.upper(), "adv_name": "Hondo Rptr", "type": 2, "adv_lat": 29.348,
+                 "adv_lon": -99.141, "last_advert": 1796690000},
+                {"public_key": ROOM, "adv_name": "Castroville Room", "type": 3, "adv_lat": 0.0, "adv_lon": 0.0,
+                 "last_advert": 0},
+                {"public_key": "c0" + "11" * 31, "adv_name": "AI5KC", "type": 1, "adv_lat": 29.4,
+                 "adv_lon": -98.8, "last_advert": 1796690000}]
+    r = Run()
+    for c in contacts:
+        r.do(contact_advert(c), T0)
+    assert [s[0] for s in seen(r)] == ["a1b2c3d4e5f6", "c3d4e5f60718"]
+    again = Run(state=r.engine.state, now=T0 + 3 * DAY)  # a restart, days later
+    for c in contacts:
+        again.do(contact_advert(c))
+    assert again.events("node.seen") == []
+
+
+def test_a_repeater_heard_under_two_full_keys_goes_up_once():
+    r = Run()
+    r.do(Advert(RED_FIX, "Red Hawk", "repeater", 29.989933, -98.011399), T0)
+    r.do(Advert(RED_NONE, "Red Hawk", "repeater"), T0 + MINUTE)
+    r.do(Advert(RED_FIX, "Red Hawk", "repeater", 29.989933, -98.011399), T0 + 2 * MINUTE)
+    r.do(Advert(RED_NONE, "Red Hawk", "repeater"), T0 + DAY + MINUTE)
+    assert seen(r) == [("11b1f1bb9d20", "Red Hawk", "repeater", 29.989933, -98.011399)]
+    assert len(r.engine.known_nodes()) == 2  # both are still known for placing hops
+    r.assert_valid()
+
+
+def _sent_before_1_14() -> dict:
+    """The state a station before contract 1.14 saved: what it sent, by full key, as
+    ``[name, lat, lon]``, sent again once a day."""
+    state = Run().engine.state
+    nodes = {RED_NONE: ("Red Hawk", "repeater", None, None, T0 - 6 * DAY),
+             RED_FIX: ("Red Hawk", "repeater", 29.989933, -98.011399, T0 - DAY),
+             # HPR had its position first and lost it later: the website kept the position.
+             "18d1d59c0614" + "ab" * 26: ("HPR Repeater", "repeater", 30.275889, -98.041204, T0 - 9 * DAY),
+             "18d1d59c0614" + "cd" * 26: ("HPR Repeater", "repeater", None, None, T0 - 2 * DAY),
+             HONDO: ("Hondo Rptr", "repeater", 29.348, -99.141, T0 - 3 * DAY),
+             ROOM: ("Castroville Room", "room", None, None, T0 - 4 * DAY),
+             "c0" + "11" * 31: ("AI5KC", "companion", 29.4, -98.8, T0 - DAY)}
+    for key, (name, kind, lat, lon, at) in nodes.items():
+        state["nodes"][key] = {"name": name, "type": kind, "lat": lat, "lon": lon, "last_seen": at}
+        if kind != "companion":
+            state["published"][key] = {"sig": [name, lat, lon], "at": at}
+    return state
+
+
+def test_the_list_sent_before_1_14_is_rekeyed_on_the_first_start_and_nothing_goes_up_again():
+    r = Run(state=_sent_before_1_14(), now=T0)
+    assert r.engine.state["published"] == {
+        "11b1f1bb9d20": {"sig": ["Red Hawk", "repeater", 29.989933, -98.011399], "at": T0 - DAY},
+        "18d1d59c0614": {"sig": ["HPR Repeater", "repeater", 30.275889, -98.041204], "at": T0 - 2 * DAY},
+        "a1b2c3d4e5f6": {"sig": ["Hondo Rptr", "repeater", 29.348, -99.141], "at": T0 - 3 * DAY},
+        "c3d4e5f60718": {"sig": ["Castroville Room", "room", None, None], "at": T0 - 4 * DAY}}
+    for key, n in _sent_before_1_14()["nodes"].items():
+        r.do(Advert(key, n["name"], n["type"], n["lat"], n["lon"]), T0 + MINUTE)
+    assert r.events("node.seen") == []
+    assert any("by the website's 12-hex key" in m for m in r.logs())
+    later = Run(state=r.engine.state, now=T0 + DAY)
+    later.do(Tick(True))
+    assert not any("12-hex" in m for m in later.logs())  # once only
+
+
+def test_a_state_rekeyed_then_written_by_an_older_station_again_is_folded_in():
+    # After a rollback to a station before 1.14 and an upgrade again: both keyings at once.
+    state = _sent_before_1_14()
+    state["published"] = rekeyed(state["published"], state["nodes"])
+    state["published"][HONDO] = {"sig": ["Hondo Rptr", 29.35, -99.141], "at": T0 - 1}  # moved meanwhile
+    r = Run(state=state, now=T0)
+    assert set(r.engine.state["published"]) == {"11b1f1bb9d20", "18d1d59c0614", "a1b2c3d4e5f6", "c3d4e5f60718"}
+    assert r.engine.state["published"]["a1b2c3d4e5f6"]["sig"] == ["Hondo Rptr", "repeater", 29.35, -99.141]
+
+
+def test_resync_sends_every_repeater_and_room_the_station_knows_once_and_then_only_changes():
+    r = Run()
+    r.do(Advert(RED_FIX, "Red Hawk", "repeater", 29.989933, -98.011399), T0)
+    r.do(Advert(RED_NONE, "Red Hawk", "repeater"), T0 + MINUTE)
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141), T0)
+    r.do(Advert(ROOM, "Castroville Room", "room"), T0)
+    r.do(Advert("c0" + "11" * 31, "AI5KC", "companion", 29.4, -98.8), T0)
+    r.do(Advert("18d1d59c0614" + "cd" * 26, "HPR Repeater", "repeater", 30.28, -98.05), T0 + 2 * MINUTE)
+    r.do(Advert("18d1d59c0614" + "ab" * 26, "HPR Repeater", "repeater", 30.27, -98.04), T0 + 3 * MINUTE)  # newest
+    first = len(r.events("node.seen"))
+    r.do(ResyncNodes(), T0 + 2 * DAY)
+    again = seen(r)[first:]
+    assert sorted(again) == [("11b1f1bb9d20", "Red Hawk", "repeater", 29.989933, -98.011399),
+                             ("18d1d59c0614", "HPR Repeater", "repeater", 30.27, -98.04),
+                             ("a1b2c3d4e5f6", "Hondo Rptr", "repeater", 29.348, -99.141),
+                             ("c3d4e5f60718", "Castroville Room", "room", None, None)]
+    assert any("4 repeaters and rooms" in m for m in r.logs())
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141), T0 + 2 * DAY + MINUTE)
+    r.do(Advert(RED_NONE, "Red Hawk", "repeater"), T0 + 2 * DAY + MINUTE)
+    assert len(seen(r)) == first + 4
+    r.assert_valid()
+
+
+def test_resync_sends_what_the_website_was_sent_even_when_the_last_sighting_lacked_it():
+    r = Run()
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141), T0)
+    r.do(Advert(HONDO, "", "repeater"), T0 + MINUTE)  # heard last with no name and no position
+    r.do(ResyncNodes(), T0 + DAY)
+    assert seen(r) == [("a1b2c3d4e5f6", "Hondo Rptr", "repeater", 29.348, -99.141)] * 2
 
 
 def test_a_garbled_advert_position_is_sent_as_none_not_set_aside():
