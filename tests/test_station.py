@@ -16,7 +16,7 @@ from meshcore_net import runner as runner_mod
 from meshcore_net import site as site_mod
 from meshcore_net.engine import Advert, ChannelMessage, DirectMessage, Reply, SelfAdvert, Send
 from meshcore_net.hostsleep import SleepWatch
-from meshcore_net.localconfig import LocalConfig
+from meshcore_net.localconfig import RESYNC_FILE, LocalConfig
 from meshcore_net.netconfig import example_json
 from meshcore_net.radio import RadioSettings, RadioStatus
 from meshcore_net.runner import Station, Transmitter, source_commit, span
@@ -244,6 +244,41 @@ def test_a_drill_commanded_on_the_channel_runs_from_open_to_close_and_reaches_th
         assert status["net"] is None and status["node_name"] == BOT and status["outbox"]["pending"] == 0
         await stop(tasks)
     asyncio.run(t())
+
+
+def test_resync_nodes_asked_for_by_its_file_sends_every_repeater_again_once(tmp_path):
+    async def t():
+        clock, site, radio = Clock(), FakeSite(), FakeRadio()
+        st = make(tmp_path, clock, site, radio)
+        tasks = await st.start()
+        await until(lambda: radio.status.connected)
+        st.put(Advert("a1b2c3d4e5f6" + "77" * 26, "Hondo Rptr", "repeater", 29.348, -99.141))
+        st.put(Advert("c3d4e5f60718" + "00" * 26, "Castroville Room", "room"))
+        st.put(Advert("a1b2c3d4e5f6" + "77" * 26, "Hondo Rptr", "repeater", 29.348, -99.141))  # a repeat
+        await until(lambda: site.types().count("node.seen") == 2 and st.store.pending_count() == 0)
+        (tmp_path / RESYNC_FILE).write_text("1797500000000\n")  # what meshcorenet resync-nodes leaves
+        await until(lambda: site.types().count("node.seen") == 4)
+        assert not (tmp_path / RESYNC_FILE).exists()
+        await asyncio.sleep(0.1)  # twenty ticks on: it was done once
+        assert site.types().count("node.seen") == 4
+        await stop(tasks)
+    asyncio.run(t())
+
+
+def test_a_resync_request_that_cannot_be_taken_away_is_not_acted_on(tmp_path, caplog):
+    async def t():
+        clock, site, radio = Clock(), FakeSite(), FakeRadio()
+        st = make(tmp_path, clock, site, radio)
+        (tmp_path / RESYNC_FILE).mkdir()  # unlink() refuses a directory
+        tasks = await st.start()
+        st.put(Advert("a1b2c3d4e5f6" + "77" * 26, "Hondo Rptr", "repeater", 29.348, -99.141))
+        await until(lambda: site.types().count("node.seen") == 1)
+        await asyncio.sleep(0.1)
+        assert site.types().count("node.seen") == 1
+        await stop(tasks)
+    with caplog.at_level("ERROR"):
+        asyncio.run(t())
+    assert len([r for r in caplog.records if "repeaters are not sent again" in r.getMessage()]) == 1
 
 
 def test_a_restart_in_the_middle_of_a_net_resumes_silently_and_numbering_continues(tmp_path):

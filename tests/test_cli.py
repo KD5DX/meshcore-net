@@ -354,6 +354,16 @@ def alerts_cmd(home, monkeypatch, *args, stdin: str = ""):
     return cli.main(["--home", str(home), "alerts", *args])
 
 
+def test_resync_nodes_leaves_the_request_for_the_station_and_says_when_it_is_for(tmp_path, capsys):
+    from meshcore_net.localconfig import RESYNC_FILE
+    setup(tmp_path)
+    capsys.readouterr()
+    assert cli.main(["--home", str(tmp_path), "resync-nodes"]) == 0
+    assert (tmp_path / RESYNC_FILE).read_text().strip().isdigit()
+    out = capsys.readouterr().out
+    assert "every repeater and room" in out and "database" in out
+
+
 def test_alerts_discord_keeps_the_webhook_for_the_station_only_and_never_prints_it(tmp_path, monkeypatch, capsys):
     from meshcore_net.alerts import ALERTS_FILE, load_alerts
     setup(tmp_path)

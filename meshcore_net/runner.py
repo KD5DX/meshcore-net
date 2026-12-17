@@ -65,10 +65,10 @@ from .aio import wait_event
 from .bulletin import Bulletin, BulletinError
 from .checkin import has_position
 from .engine import (Adverted, BulletinUpdate, ConfigUpdate, ConsoleCommand, DirectMessage, Emit, Engine, Health, Input, Log,
-                     PanelAnswer, PanelCommand, PanelSay, Reply, RequestUpgrade, SelfAdvert, Send, Sent, Silence, Tick,
-                     UpgradeFiles)
+                     PanelAnswer, PanelCommand, PanelSay, Reply, RequestUpgrade, ResyncNodes, SelfAdvert, Send, Sent,
+                     Silence, Tick, UpgradeFiles)
 from .hostsleep import SleepRecord, SleepWatch, span
-from .localconfig import LocalConfig
+from .localconfig import RESYNC_FILE, LocalConfig
 from .netconfig import ConfigError, NetConfig
 from .radio import Radio, RadioStatus
 from .schedule import next_occurrence
@@ -329,6 +329,7 @@ class Station:
         self._beat_now = asyncio.Event()
         self._health = Health()
         self._upgrade_files: tuple | None = None  # what the upgrader's files looked like when last read
+        self._resync_stuck = False  # a resync request that could not be taken away, said once
         self._upgrade_said: str | None = None  # the engine's upgrade view as status.json last had it
         self.sleep = sleep_watch or SleepWatch(wall=clock)
         self.sleep.on_sleep = self._slept
@@ -606,11 +607,29 @@ class Station:
         except OSError as e:
             log.error("could not ask the upgrader for an upgrade: %s: %s", path, e)
 
+    def _resync_asked(self) -> bool:
+        """Whether ``meshcorenet resync-nodes`` left its request. It is taken away before it is acted
+        on, so a request that cannot be taken away is never acted on (and said once), rather than on
+        every tick."""
+        path = self.cfg.home / RESYNC_FILE
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            if not self._resync_stuck:
+                log.error("could not take away %s, so the repeaters are not sent again: %s", path, e)
+                self._resync_stuck = True
+            return False
+        return True
+
     async def _tick(self) -> None:
         while True:
             files = self._upgrade_input()
             if files is not None:
                 self.put(files)
+            if self._resync_asked():
+                self.put(ResyncNodes())
             self.put(Tick(clock_synced=self.clock_synced()))
             await asyncio.sleep(self.tick_s)
 
