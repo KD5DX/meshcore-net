@@ -12,6 +12,8 @@ import hmac
 
 import pytest
 from Crypto.Cipher import AES
+from Crypto.PublicKey import ECC
+from Crypto.Signature import eddsa
 from meshcore import EventType
 from meshcore.events import Event
 from meshcore.reader import MessageReader
@@ -65,13 +67,34 @@ def log_frame(packet: bytes, snr: float = 6.5, rssi: int = -97) -> bytes:
     return bytes([0x88, int(snr * 4) & 0xFF, rssi & 0xFF]) + packet
 
 
-def advert_packet(key: bytes, name: str, kind: int, lat: float | None = None, lon: float | None = None,
+def node_key(seed: int) -> ECC.EccKey:
+    """A node's Ed25519 identity, the same every run."""
+    return ECC.construct(curve="Ed25519", seed=bytes([seed]) * 32)
+
+
+def public(key: ECC.EccKey) -> bytes:
+    return key.public_key().export_key(format="raw")
+
+
+def advert_packet(key: ECC.EccKey, name: str, kind: int, lat: float | None = None, lon: float | None = None,
                   ts: int = TS) -> bytes:
+    """A flooded advert as the firmware makes it (MeshCore ``Mesh::createAdvert``): the node's
+    public key, its clock, and its signature over those and the app data that follows."""
     flags = kind | 0x80 | (0x10 if lat is not None else 0)
-    body = key + ts.to_bytes(4, "little") + b"\x11" * 64 + bytes([flags])
+    app = bytes([flags])
     if lat is not None:
-        body += int(lat * 1e6).to_bytes(4, "little", signed=True) + int(lon * 1e6).to_bytes(4, "little", signed=True)
-    return bytes([0x11, 0x00]) + body + name.encode()
+        app += int(lat * 1e6).to_bytes(4, "little", signed=True) + int(lon * 1e6).to_bytes(4, "little", signed=True)
+    app += name.encode()
+    signed = public(key) + ts.to_bytes(4, "little")
+    return bytes([0x11, 0x00]) + signed + eddsa.new(key, "rfc8032").sign(signed + app) + app
+
+
+# A real advert, as a repeater sent it: the WW7STR/PugetMesh Cougar repeater, from the MeshCore
+# packet decoder's tests (github.com/michaelhart/meshcore-decoder, tests/advert.test.ts, MIT).
+COUGAR = bytes.fromhex(
+    "11007E7662676F7F0850A8A355BAAFBFC1EB7B4174C340442D7D7161C9474A2C94006CE7CF682E58408DD8FCC51906EC"
+    "A98EBF94A037886BDADE7ECD09FD92B839491DF3809C9454F5286D1D3370AC31A34593D569E9A042A3B41FD331DFFB7E"
+    "18599CE1E60992A076D50238C5B8F85757375354522F50756765744D65736820436F75676172")
 
 
 # ---- converters, through the library's reader --------------------------------------------------
@@ -139,10 +162,11 @@ def test_the_stations_own_message_heard_back_links_to_the_id_it_was_published_un
 
 
 def test_adverts_from_the_log_and_from_the_contact_list():
-    key = bytes.fromhex("b712" + "00" * 30)
-    (e,) = read(log_frame(advert_packet(key, "Big Dog Repeater", 2, 29.355, -99.017)))
+    node = node_key(7)
+    key = public(node)
+    (e,) = read(log_frame(advert_packet(node, "Big Dog Repeater", 2, 29.355, -99.017)))
     assert advert(e.payload) == Advert(key.hex(), "Big Dog Repeater", "repeater", 29.355, -99.017, TS * 1000)
-    (e,) = read(log_frame(advert_packet(key, "KJ5HST T1000", 1)))
+    (e,) = read(log_frame(advert_packet(node, "KJ5HST T1000", 1)))
     assert advert(e.payload) == Advert(key.hex(), "KJ5HST T1000", "companion", None, None, TS * 1000)
     contact = b"\x03" + key + b"\x02" + b"\x00" + b"\xff" + b"\0" * 64 + b"Lytle".ljust(32, b"\0") \
         + TS.to_bytes(4, "little") + int(29.208e6).to_bytes(4, "little", signed=True) \
@@ -150,6 +174,62 @@ def test_adverts_from_the_log_and_from_the_contact_list():
     (e,) = read(contact)
     assert contact_advert(e.payload) == Advert(key.hex(), "Lytle", "repeater", 29.208, -98.735, TS * 1000)
     assert contact_advert({"public_key": key.hex(), "type": 9}) is None
+
+
+def test_a_real_advert_passes_its_signature_check():
+    (e,) = read(log_frame(COUGAR))
+    assert advert(e.payload) == Advert("7e7662676f7f0850a8a355baafbfc1eb7b4174c340442d7d7161c9474a2c9400",
+                                       "WW7STR/PugetMesh Cougar", "repeater", 47.543968, -122.108616,
+                                       1758455660 * 1000)
+
+
+def flip(packet: bytes, at: int, bit: int) -> bytes:
+    damaged = bytearray(packet)
+    damaged[at] ^= 1 << bit
+    return bytes(damaged)
+
+
+def test_every_one_bit_damage_to_a_real_advert_is_ignored(caplog):
+    # The node's firmware drops an advert whose signature fails, but the raw-packet log the
+    # station reads is written before that check. A damaged copy once sent the website
+    # "C\x0frcuit Of The Am`'<cas" for "Circuit Of The Americas", under a key that was damaged too.
+    caplog.set_level("INFO")
+    taken = []
+    for at in range(2, len(COUGAR)):  # the advert, not the packet's header or path length
+        for bit in range(8):
+            for e in read(log_frame(flip(COUGAR, at, bit))):
+                if advert(e.payload) is not None:
+                    taken.append((at, bit))
+    assert taken == []
+    assert "fails its signature" in caplog.text
+
+
+def test_a_damaged_name_position_or_key_is_ignored_and_logged(caplog):
+    caplog.set_level("INFO")
+    name_at = len(COUGAR) - 3  # in "Cougar"
+    for damaged in (flip(COUGAR, name_at, 2),   # "Coucar"
+                    flip(COUGAR, 2 + 100 + 3, 4),  # the latitude
+                    flip(COUGAR, 2 + 20, 0)):      # the key, past its first 6 bytes
+        (e,) = read(log_frame(damaged))
+        assert e.payload["payload_typename"] == "ADVERT" and advert(e.payload) is None
+    assert "Coucar" in caplog.text and "7e7662676f7f" in caplog.text
+
+
+def test_an_advert_too_short_to_carry_a_signature_is_ignored():
+    (e,) = read(log_frame(COUGAR))
+    short = dict(e.payload, pkt_payload=e.payload["pkt_payload"][:99])
+    assert advert(short) is None
+
+
+def test_an_advert_the_log_gives_no_raw_bytes_for_is_taken_unchecked_with_one_warning(caplog, monkeypatch):
+    # A meshcore library that stops passing the raw bytes must not silently drop every advert.
+    monkeypatch.setattr(radio_mod, "_unchecked_warned", False)
+    (e,) = read(log_frame(COUGAR))
+    bare = {k: v for k, v in e.payload.items() if k != "pkt_payload"}
+    assert advert(bare).name == "WW7STR/PugetMesh Cougar"
+    assert advert(bare) is not None
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "signature" in warnings[0].getMessage()
 
 
 # ---- the connection loop, against a pretend node -------------------------------------------------
