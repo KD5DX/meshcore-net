@@ -88,6 +88,10 @@ reports it to the club's website as it happens.
   by a few metres is not a move). Hearing it again, days later or when the station reconnects to
   its radio and reads the node's contact list, sends nothing. After a restore of
   the website's database, `meshcorenet resync-nodes` sends them all again.
+- **It believes an advert only when its signature checks out,** as the node's own firmware does.
+  The raw-packet log the station reads is written before the firmware's check, so it also carries
+  damaged copies, with the name, position and key garbled together ("C\x0frcuit Of The Am`'<cas"
+  for "Circuit Of The Americas"). Those are ignored, with a line in the log.
 - **It never scopes its messages to a region.** Every repeater on MeshCore firmware 1.10 or
   later that lacks a region drops what is scoped to it, without a word, so the station stays
   unscoped, and treats a default scope saved on its node as a problem
