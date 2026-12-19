@@ -44,7 +44,7 @@ from .checkin import (QUOTES, callsigns, find_grid, has_position, identify, is_c
                       split_sender)
 from .contract import EPOCH_MS_MAX, EPOCH_MS_MIN
 from .netconfig import Announcements, NetConfig, Occurrence
-from .paths import FORWARDING_TYPES, Node, resolve
+from .paths import FORWARDING_TYPES, Node, km, resolve
 from .schedule import MINUTE
 from .upgrade import (COUNTDOWN, NET_MARGIN_MS, REPORT_WITHIN_MS, REPORTED_RESULTS, UPGRADING_TEXT, Hold,
                       Last, countdown_text, ready_text)
@@ -350,6 +350,21 @@ def site_view(before: list | None, name: str | None, kind: str, lat: float | Non
         if lat is None or lon is None:
             lat, lon = before[2], before[3]
     return [name, kind, lat, lon]
+
+
+# A repeater with a GPS fix reports a position that wanders by a few metres from one advert to the
+# next (BCW_B, 2026-12-18: 18 m, then 3 m). A move shorter than this is not news to the website.
+MOVED_M = 100
+
+
+def unchanged(before: list, view: list) -> bool:
+    """Whether ``view`` would tell the website nothing it holds as ``before`` (both as site_view
+    gives them): the same name and type, and the same position or one less than MOVED_M from it."""
+    if before[:2] != view[:2]:
+        return False
+    if None in before[2:] or None in view[2:]:
+        return before[2:] == view[2:]
+    return km((before[2], before[3]), (view[2], view[3])) * 1000 < MOVED_M
 
 
 def rekeyed(published: dict, nodes: dict) -> dict | None:
@@ -791,11 +806,12 @@ class Engine:
         # Contract 1.14: a repeater or room goes up when it is new, or when what the website holds
         # for it would change; never only because time passed, or because the radio's contact list
         # was read again. Kept by the website's key, so one heard under two full keys that share
-        # their first 6 bytes (35 were, on 2026-12-15) goes up once.
+        # their first 6 bytes (35 were, on 2026-12-15) goes up once. Contract 1.15: a move under
+        # MOVED_M is no change, measured from what was sent, so a slow drift still goes up.
         key12 = key[:12]
         before = self.s["published"].get(key12)
         view = site_view(before["sig"] if before else None, a.name, a.type, lat, lon)
-        if before and before["sig"] == view:
+        if before and unchanged(before["sig"], view):
             return []
         self.s["published"][key12] = {"sig": view, "at": now}
         # A node with no clock set advertises 1970; the website would refuse the whole batch.

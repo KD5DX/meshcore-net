@@ -338,7 +338,7 @@ def test_a_change_of_position_name_or_type_goes_up():
     r = Run()
     r.do(Advert(HONDO, "Hondo Rptr", "repeater"), T0)                                # no position yet
     r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141), T0 + MINUTE)      # a position
-    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.349, -99.141), T0 + 2 * MINUTE)  # moved
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.349, -99.141), T0 + 2 * MINUTE)  # moved 111 m
     r.do(Advert(HONDO, "Hondo North", "repeater", 29.349, -99.141), T0 + 3 * MINUTE)  # renamed
     r.do(Advert(HONDO, "Hondo North", "room", 29.349, -99.141), T0 + 4 * MINUTE)      # now a room server
     assert [s[1:] for s in seen(r)] == [("Hondo Rptr", "repeater", None, None),
@@ -361,6 +361,47 @@ def test_a_sighting_without_a_position_or_a_name_is_not_a_change():
     assert len(seen(r)) == 1
     r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.35, -99.141), T0 + 5 * MINUTE)
     assert seen(r)[-1] == ("a1b2c3d4e5f6", "Hondo Rptr", "repeater", 29.35, -99.141)
+
+
+BCW_B = "fa15d5378082" + "ab" * 26
+
+
+def test_a_gps_repeater_wandering_by_a_few_metres_goes_up_once():
+    # BCW_B as the Pi heard it on 2026-12-18: a GPS fix that moved 18 m, then 3 m.
+    r = Run()
+    r.do(Advert(BCW_B, "BCW_B", "repeater", 30.30429, -97.8908), T0)
+    r.do(Advert(BCW_B, "BCW_B", "repeater", 30.304312, -97.89061), T0 + 18 * MINUTE)
+    r.do(Advert(BCW_B, "BCW_B", "repeater", 30.304296, -97.890588), T0 + 64 * MINUTE)
+    assert seen(r) == [("fa15d5378082", "BCW_B", "repeater", 30.30429, -97.8908)]
+    r.assert_valid()
+
+
+def test_a_move_of_100_m_or_more_goes_up_and_under_100_m_does_not():
+    r = Run()
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348, -99.141), T0)
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.348899, -99.141), T0 + MINUTE)  # 99.96 m north
+    assert len(seen(r)) == 1
+    r.do(Advert(HONDO, "Hondo Rptr", "repeater", 29.3489, -99.141), T0 + 2 * MINUTE)  # 100.08 m
+    assert seen(r)[-1] == ("a1b2c3d4e5f6", "Hondo Rptr", "repeater", 29.3489, -99.141)
+
+
+def test_small_moves_that_add_up_to_100_m_from_what_was_sent_go_up():
+    # Measured from the position the website holds, not the last one heard, so a slow drift
+    # still reaches it.
+    r = Run()
+    for i, lat in enumerate((29.348, 29.34836, 29.34872, 29.34908, 29.34872)):  # 0, 40, 80, 120, then 40 back
+        r.do(Advert(HONDO, "Hondo Rptr", "repeater", lat, -99.141), T0 + i * MINUTE)
+    assert [s[3] for s in seen(r)] == [29.348, 29.34908]
+    assert r.engine.state["published"]["a1b2c3d4e5f6"]["sig"] == ["Hondo Rptr", "repeater", 29.34908, -99.141]
+
+
+def test_a_rename_with_a_small_move_goes_up_with_the_position_heard():
+    r = Run()
+    r.do(Advert(BCW_B, "BCW_B", "repeater", 30.30429, -97.8908), T0)
+    r.do(Advert(BCW_B, "BCW_B North", "repeater", 30.304312, -97.89061), T0 + MINUTE)
+    assert seen(r)[-1] == ("fa15d5378082", "BCW_B North", "repeater", 30.304312, -97.89061)
+    r.do(Advert(BCW_B, "BCW_B North", "room", 30.30429, -97.8908), T0 + 2 * MINUTE)
+    assert seen(r)[-1] == ("fa15d5378082", "BCW_B North", "room", 30.30429, -97.8908)
 
 
 def test_companions_never_go_up_and_a_room_with_no_clock_or_fix_goes_up_without_them():
