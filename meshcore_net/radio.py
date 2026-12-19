@@ -31,6 +31,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from Crypto.Signature import eddsa
+
 from .aio import wait_event
 from .checkin import has_position, message_id
 from .engine import Advert, ChannelMessage, DirectMessage, Heard, Input
@@ -112,11 +114,43 @@ def _advert(key: str | None, name: str | None, kind: int | None, lat, lon, ts_s)
                   advert_at=int(ts_s) * 1000 if ts_s else None)
 
 
+# An advert's payload is the node's public key (32 bytes), its clock (4), its signature (64), then
+# the app data: flags, position and name. The signature covers all but itself (MeshCore
+# ``Mesh::createAdvert``).
+ADVERT_APP_DATA_AT = 32 + 4 + 64
+_unchecked_warned = False
+
+
+def signed(raw: bytes) -> bool:
+    """Whether an advert's payload carries its node's signature over what it says, as the
+    node's firmware checks it before it believes one. A payload too short to hold one fails
+    too: its key or signature comes out short, and the check refuses it."""
+    key, clock, signature, app = raw[:32], raw[32:36], raw[36:ADVERT_APP_DATA_AT], raw[ADVERT_APP_DATA_AT:]
+    try:
+        eddsa.new(eddsa.import_public_key(key), "rfc8032").verify(key + clock + app, signature)
+    except ValueError:  # a damaged key that is no point on the curve, or a signature that fails
+        return False
+    return True
+
+
 def advert(p: dict) -> Advert | None:
     """``RX_LOG_DATA`` carrying an advert: a node announcing itself (repeaters every few
-    hours, members when they send one)."""
+    hours, members when they send one). The log is written before the firmware checks the
+    advert's signature, so a damaged copy reaches it too, with its name, position and key
+    garbled together; one whose signature fails is ignored."""
+    global _unchecked_warned
     if p.get("payload_typename") != "ADVERT":
         return None
+    raw = p.get("pkt_payload")
+    if isinstance(raw, (bytes, bytearray)):
+        if not signed(bytes(raw)):
+            log.info("radio: ignored an advert that fails its signature (key %s, name %r): a damaged copy",
+                     (p.get("adv_key") or "?")[:12], p.get("adv_name"))
+            return None
+    elif not _unchecked_warned:
+        _unchecked_warned = True
+        log.warning("radio: the meshcore library gave no raw bytes for an advert, so its signature "
+                    "cannot be checked; adverts are taken unchecked")
     return _advert(p.get("adv_key"), p.get("adv_name"), p.get("adv_type"), p.get("adv_lat"), p.get("adv_lon"),
                    p.get("adv_timestamp"))
 
