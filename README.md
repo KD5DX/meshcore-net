@@ -84,8 +84,9 @@ reports it to the club's website as it happens.
   failed one again after 10 minutes. The node's own location setting decides whether the
   advert carries its position: `doctor` and `status` say which, and when the last one went.
 - **It tells the website about a repeater once,** when it first hears it, and again only when its
-  name, type or position changes (contract 1.14). Hearing it again, days later or when the station
-  reconnects to its radio and reads the node's contact list, sends nothing. After a restore of
+  name or type changes, or it moves 100 m or more (contracts 1.14 and 1.15: a GPS fix that wanders
+  by a few metres is not a move). Hearing it again, days later or when the station reconnects to
+  its radio and reads the node's contact list, sends nothing. After a restore of
   the website's database, `meshcorenet resync-nodes` sends them all again.
 - **It never scopes its messages to a region.** Every repeater on MeshCore firmware 1.10 or
   later that lacks a region drops what is scoped to it, without a word, so the station stays
