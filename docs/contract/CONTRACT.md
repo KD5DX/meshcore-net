@@ -1,4 +1,4 @@
-# MeshCoreNet station API: contract v1.14
+# MeshCoreNet station API: contract v1.15
 
 This is how a MeshCoreNet station (the software that runs a club's MeshCore net) talks to
 its club's website. mcarc.org is the first implementation and the reference. The design
@@ -261,13 +261,15 @@ The outbox's order does that.
 **When a station sends `node.seen` (1.14).** A station sends `node.seen` for a repeater or room
 server when it first hears it, and again only when what the site holds for it would change: its
 `name`, `type` or position. A sighting with no name or no position is not a change, because the
-site keeps the name and the position it has when a `node.seen` carries none. The station keeps
-what it sent by the 12-hex `key`, so a node heard under two public keys that share their first 6
-bytes is sent once. It never sends a node again only because time passed, so the time of a
-node's latest `node.seen` is when it last changed, not when it was last heard. To rebuild a
-site's list (after its database was restored), the station's operator runs `meshcorenet
-resync-nodes`, which sends every node again with the name, type and position the station last
-sent for it.
+site keeps the name and the position it has when a `node.seen` carries none. Nor is a move of
+less than 100 m from the position the station last sent (1.15): a repeater with a GPS fix reports
+a position that wanders by a few metres between adverts. A node that drifts 100 m or more from
+that position, however slowly, is sent again. The station keeps what it sent by the 12-hex `key`,
+so a node heard under two public keys that share their first 6 bytes is sent once. It never sends
+a node again only because time passed, so the time of a node's latest `node.seen` is when it last
+changed, not when it was last heard. To rebuild a site's list (after its database was restored),
+the station's operator runs `meshcorenet resync-nodes`, which sends every node again with the
+name, type and position the station last sent for it.
 
 **An activation's record (1.7).** Where a club's Emergency Coordinator activates an ARES net
 (an EmCom exercise or an emergency net), the net's `net.opened` says so:
@@ -523,6 +525,12 @@ added. Anything that changes the meaning of an existing field is schema 2.
 - `POST /heartbeat` gains `commit`, `config_etag`, `host`, and in `radio`,
   `channel_found`, `channel_slot` and `problem`. A site from before 1.2 drops them and
   answers 204 as before.
+
+**1.15** (December 2026), all within schema 1:
+- A station does not send `node.seen` for a move of less than 100 m from the position it last sent
+  for that node (see "`POST /events`", after the table). A station before 1.15 sends every change
+  of position, however small, so a repeater with a GPS fix goes up again each time its fix wanders.
+  A site needs no change: the position it holds may be up to 100 m from the node's latest.
 
 **1.14** (December 2026), all within schema 1:
 - A station sends `node.seen` only for a node that is new, or whose name, type or position changed
